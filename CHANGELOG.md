@@ -2,6 +2,28 @@
 
 Notable changes. Versions are git tags — `git tag` lists them, `git describe --tags` locates the current build between them.
 
+## Unreleased
+
+### Changed
+- Redesigned around the pipeline. The header is now the line itself: Download → Seed → Clean → Move → Remove, with counts and sizes, and doubles as the list's navigation. Each stage states what it holds and offers its one action.
+- One five-step track shows where a torrent stands, in the list and on its page. It replaces the progress gauge and the HR, ready and junk badges.
+- The torrent page leads with the next step, and checks the disk for deselected files on its own.
+- New look with light and dark themes that follow the system until you pick one. Works down to phone width.
+- Media review says "Reject" where it said "Remove", which now only means removing a torrent from Transmission.
+- The Junk and HR filters became the Clean and Seed stages. A location filter joins search and status.
+
+### Added
+- Clean up many torrents at once. The dialog rescans the disk and lists every file before anything is deleted.
+- "Set folder…" for torrents whose files moved.
+- Going back from a torrent keeps the stage, filters and scroll position. `/` focuses search.
+- When Transmission drops out, the last known list stays visible, marked with its time.
+
+### Fixed
+- Torrents whose files are missing no longer count as ready to archive; they have their own "Needs attention" stop.
+- A tracker error no longer makes a seeding torrent look paused.
+- The list keeps updating after the tab was in the background; polling used to stop until a reload.
+- `bun run dev:mock` no longer writes to the live app's state in `.data`.
+
 ## [0.4.1] — 2026-10-21
 
 ### Fixed
