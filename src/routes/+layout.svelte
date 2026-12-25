@@ -2,74 +2,94 @@
 	import '../app.css';
 	import favicon from '$lib/assets/favicon.svg';
 	import { browser } from '$app/environment';
+	import { page } from '$app/state';
+	import AddDialog from '$lib/components/AddDialog.svelte';
+	import Icon from '$lib/components/Icon.svelte';
 	import { fmtSpeed } from '$lib/format';
 	import { store } from '$lib/stores/torrents.svelte';
 
 	let { children } = $props();
 
-	const downTotal = $derived(store.torrents.reduce((s, t) => s + t.rateDownload, 0));
-	const upTotal = $derived(store.torrents.reduce((s, t) => s + t.rateUpload, 0));
+	const down = $derived(store.torrents.reduce((s, t) => s + t.rateDownload, 0));
+	const up = $derived(store.torrents.reduce((s, t) => s + t.rateUpload, 0));
+	const inReview = $derived(page.url.pathname.startsWith('/review'));
+
+	let addOpen = $state(false);
 
 	$effect(() => store.start());
 
-	// the pre-paint script in app.html owns the attribute; this mirrors it for the icon
-	let theme = $state<'dark' | 'light'>(browser && document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
+	// app.html applies a stored choice before first paint; without one the
+	// system setting decides, and this only needs to know which way to flip
+	function isDark(): boolean {
+		if (!browser) return false;
+		const chosen = document.documentElement.dataset.theme;
+		return chosen ? chosen === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+	}
+
+	let dark = $state(isDark());
+
+	$effect(() => {
+		const system = matchMedia('(prefers-color-scheme: dark)');
+		const sync = () => (dark = isDark());
+		system.addEventListener('change', sync);
+		return () => system.removeEventListener('change', sync);
+	});
 
 	function toggleTheme() {
-		theme = theme === 'dark' ? 'light' : 'dark';
-		if (theme === 'light') {
-			document.documentElement.dataset.theme = 'light';
-		} else {
-			delete document.documentElement.dataset.theme;
+		dark = !dark;
+		document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+		try {
+			localStorage.setItem('theme', dark ? 'dark' : 'light');
+		} catch {
+			/* private mode: the choice lasts until reload */
 		}
-		localStorage.setItem('theme', theme);
 	}
 </script>
 
 <svelte:head>
 	<link rel="icon" href={favicon} />
-	<title>txdl — transmission manager</title>
+	<title>txdl</title>
 </svelte:head>
 
 <div class="app">
-	<header class="topbar">
-		<a class="brand" href="/">
-			txdl<span class="brand-sub">transmission manager</span>
+	<header class="topbar band">
+		<a class="brand" href="/" title="txdl-manager {__APP_VERSION__}">
+			<img src={favicon} alt="" width="22" height="22" />
+			txdl
 		</a>
-		<a class="top-link" href="/review" title="Review every video/image across all torrents — keep or reject">
-			review
-		</a>
-		<div class="top-stats" class:live={store.connected}>
-			<span title="Total download speed">↓ {fmtSpeed(downTotal)}</span>
-			<span title="Total upload speed">↑ {fmtSpeed(upTotal)}</span>
+		<nav aria-label="Main">
+			<a href="/" aria-current={inReview ? undefined : 'page'}>Torrents</a>
+			<a href="/review" aria-current={inReview ? 'page' : undefined}>Review</a>
+		</nav>
+
+		<div class="rates">
+			<span title="Total download speed"><Icon name="down" size={14} />{down > 0 ? fmtSpeed(down) : '0'}</span>
+			<span title="Total upload speed"><Icon name="up" size={14} />{up > 0 ? fmtSpeed(up) : '0'}</span>
 		</div>
-		<span class="app-ver" title="txdl-manager build (git describe; package.json version in Docker)">{__APP_VERSION__}</span>
 		<span
-			class="conn {store.connected ? 'on' : 'off'}"
-			title={store.connected ? `Transmission ${store.session?.version ?? ''} — ${store.config?.rpcUrl ?? ''}` : (store.error ?? 'Connecting…')}
+			class="conn"
+			class:off={!store.connected && store.error !== null}
+			title={store.connected ? (store.config?.rpcUrl ?? '') : (store.error ?? 'Connecting…')}
 		>
-			<span class="conn-dot"></span>
-			{store.connected ? (store.session?.version ? `v${store.session.version}` : 'connected') : 'offline'}
+			{#if store.connected}
+				<span class="wide">Transmission {store.session?.version?.split(' ')[0] ?? ''}</span>
+			{:else}
+				{store.error ? 'Offline' : 'Connecting…'}
+			{/if}
 		</span>
 		<button
 			class="icon-btn"
 			onclick={toggleTheme}
-			title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-			aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+			title={dark ? 'Use the light theme' : 'Use the dark theme'}
+			aria-label={dark ? 'Use the light theme' : 'Use the dark theme'}
 		>
-			{#if theme === 'dark'}
-				<!-- sun: the theme you'd switch to -->
-				<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-					<circle cx="12" cy="12" r="4" />
-					<path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4" />
-				</svg>
-			{:else}
-				<!-- moon: the theme you'd switch to -->
-				<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-					<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
-				</svg>
-			{/if}
+			<Icon name={dark ? 'sun' : 'moon'} />
 		</button>
+		<span class="on-band">
+			<button class="btn" onclick={() => (addOpen = true)}>
+				<Icon name="plus" size={14} /><span>Add<span class="wide">&nbsp;torrent</span></span>
+			</button>
+		</span>
 	</header>
 
 	<main>
@@ -77,8 +97,157 @@
 	</main>
 </div>
 
-{#if store.flash}
-	<div class="toast {store.flash.tone}" role={store.flash.tone === 'error' ? 'alert' : 'status'}>
-		{store.flash.message}
-	</div>
+{#if addOpen}
+	<AddDialog onclose={() => (addOpen = false)} />
 {/if}
+
+{#if store.flash}
+	{#key store.flash}
+		<!-- a popover joins the top layer, so it also shows over an open dialog -->
+		<div
+			class="toast {store.flash.tone}"
+			popover="manual"
+			role={store.flash.tone === 'error' ? 'alert' : 'status'}
+			{@attach (el) => (el as HTMLElement).showPopover()}
+		>
+			<Icon name={store.flash.tone === 'error' ? 'warning' : 'check'} />
+			{store.flash.message}
+		</div>
+	{/key}
+{/if}
+
+<style>
+	.topbar {
+		display: flex;
+		align-items: center;
+		gap: 14px;
+		height: 50px;
+		padding: 0 var(--gutter);
+	}
+
+	.brand {
+		display: flex;
+		align-items: center;
+		gap: 9px;
+		color: inherit;
+		font-size: 16px;
+		font-weight: 700;
+		letter-spacing: -0.01em;
+	}
+
+	.brand:hover {
+		text-decoration: none;
+	}
+
+	.brand img {
+		border-radius: 5px;
+		box-shadow: 0 0 0 1px color-mix(in oklab, var(--band-ink) 24%, transparent);
+	}
+
+	nav {
+		display: flex;
+		gap: 2px;
+		margin-right: auto;
+	}
+
+	nav a {
+		padding: 5px 10px;
+		border-radius: 7px;
+		color: var(--band-dim);
+		font-weight: 500;
+	}
+
+	nav a:hover {
+		color: var(--band-ink);
+		text-decoration: none;
+	}
+
+	nav a[aria-current] {
+		background: var(--band-raise);
+		color: var(--band-ink);
+	}
+
+	.rates {
+		display: flex;
+		gap: 14px;
+	}
+
+	.rates span {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		white-space: nowrap;
+	}
+
+	.conn {
+		color: var(--band-dim);
+		font-size: 12px;
+		white-space: nowrap;
+	}
+
+	.conn.off {
+		padding: 3px 9px;
+		border-radius: 6px;
+		background: var(--red);
+		color: var(--red-ink);
+		font-weight: 600;
+	}
+
+	.toast {
+		position: fixed;
+		inset: auto var(--gutter) 64px auto;
+		margin: 0;
+		border: 0;
+		display: flex;
+		align-items: center;
+		gap: 9px;
+		max-width: min(440px, calc(100vw - 32px));
+		padding: 10px 14px;
+		border-radius: 10px;
+		background: light-dark(oklch(0.27 0.045 266), oklch(0.92 0.012 264));
+		color: light-dark(#fff, oklch(0.2 0.03 266));
+		box-shadow: 0 8px 28px rgb(10 14 36 / 0.3);
+		overflow-wrap: anywhere;
+		transition:
+			opacity 0.16s,
+			translate 0.2s var(--ease);
+	}
+
+	@starting-style {
+		.toast {
+			opacity: 0;
+			translate: 0 8px;
+		}
+	}
+
+	.toast.error {
+		background: var(--red);
+		color: var(--red-ink);
+	}
+
+	@media (max-width: 720px) {
+		.topbar {
+			gap: 8px;
+		}
+
+		.wide,
+		.brand {
+			display: none;
+		}
+
+		nav {
+			margin-left: -8px;
+		}
+
+		.rates {
+			gap: 8px;
+			font-size: 12px;
+		}
+	}
+
+	@media (max-width: 480px) {
+		.rates {
+			display: none;
+		}
+	}
+</style>

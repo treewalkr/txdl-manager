@@ -1,14 +1,25 @@
 <script lang="ts">
-	import ProgressBar from '$lib/components/ProgressBar.svelte';
-	import StatusBadge from '$lib/components/StatusBadge.svelte';
-	import Modal from '$lib/components/Modal.svelte';
+	import Icon from '$lib/components/Icon.svelte';
+	import PipelineNav from '$lib/components/PipelineNav.svelte';
+	import Track from '$lib/components/Track.svelte';
+	import CleanDialog from '$lib/components/CleanDialog.svelte';
+	import MoveDialog from '$lib/components/MoveDialog.svelte';
+	import RemoveDialog from '$lib/components/RemoveDialog.svelte';
 	import { browser } from '$app/environment';
 	import { goto } from '$app/navigation';
-	import { tick } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
-	import { fmtBytes, fmtDuration, fmtEta, fmtHours, fmtPercent, fmtRatio, fmtSpeed } from '$lib/format';
-	import { hrInfo, hrRuleHint } from '$lib/hr';
+	import { fmtBytes, fmtDuration, fmtRatio, fmtSpeed, plural } from '$lib/format';
+	import { hrRuleHint } from '$lib/hr';
 	import { isVideoFile } from '$lib/media';
+	import {
+		inStage,
+		isStopped,
+		progressRank,
+		standing,
+		type Pipeline,
+		type StageFilter
+	} from '$lib/pipeline';
 	import { applySelection } from '$lib/selection';
 	import {
 		ACTIONS_WIDTH,
@@ -36,14 +47,9 @@
 		type GroupingPrefs,
 		type TorrentGroup
 	} from '$lib/grouping';
-	import {
-		archiveReadyHint,
-		isArchiveReady,
-		matchesFilter,
-		statusInfo,
-		type FilterKey
-	} from '$lib/status';
+	import { matchesFilter, statusInfo, type FilterKey } from '$lib/status';
 	import { store } from '$lib/stores/torrents.svelte';
+	import { view } from '$lib/stores/view.svelte';
 	import type { Torrent } from '$lib/types';
 
 	// Row-level "watch this": the 2s list poll has no file data, so lazily fetch
@@ -71,11 +77,6 @@
 			store.setFlash('Could not load the file list for playback.');
 		}
 	}
-
-	let filter = $state<FilterKey>('all');
-	let query = $state('');
-	let sortKey = $state('activity');
-	let sortDir = $state(-1);
 
 	// column show/hide + Name width; the table is client-rendered only, so
 	// reading localStorage at init cannot fight SSR hydration
@@ -110,71 +111,71 @@
 
 	function sortBy(col: ColumnDef) {
 		if (!col.sortKey) return;
-		if (sortKey === col.sortKey) sortDir = -sortDir;
+		if (view.sortKey === col.sortKey) view.sortDir = -view.sortDir;
 		else {
-			sortKey = col.sortKey;
-			sortDir = col.sortKey === 'name' ? 1 : -1;
+			view.sortKey = col.sortKey;
+			view.sortDir = col.sortKey === 'name' ? 1 : -1;
 		}
 	}
 
 	function ariaSortOf(col: ColumnDef): 'ascending' | 'descending' | 'none' {
-		if (!col.sortKey || sortKey !== col.sortKey) return 'none';
-		return sortDir === 1 ? 'ascending' : 'descending';
+		if (!col.sortKey || view.sortKey !== col.sortKey) return 'none';
+		return view.sortDir === 1 ? 'ascending' : 'descending';
 	}
-
-	let addOpen = $state(false);
-	let addUrl = $state('');
-	let addBusy = $state(false);
-
-	let removeTarget = $state<Torrent | null>(null);
-	let removeDeleteData = $state(false);
-	let removeBusy = $state(false);
 
 	// multi-select (Finder-style) + right-click context menu
 	const selection = new SvelteSet<number>();
 	let anchorId: number | null = $state(null);
 	let ctx = $state<{ ids: number[]; single: Torrent | null; x: number; y: number } | null>(null);
 
-	// bulk move / remove dialogs (targets captured when opened)
-	let bulkMoveOpen = $state(false);
-	let bulkMoveLocation = $state('');
-	let bulkMoveData = $state(true);
-	let bulkMoveBusy = $state(false);
-	let bulkMoveIds = $state<number[]>([]);
-	let bulkRemoveOpen = $state(false);
-	let bulkRemoveDeleteData = $state(false);
-	let bulkRemoveBusy = $state(false);
-	let bulkRemoveIds = $state<number[]>([]);
-	let bulkRemoveTotal = $state(0);
+	// one dialog at a time; its targets are captured when it opens
+	let dialog = $state<{ kind: 'clean' | 'move' | 'relocate' | 'remove'; ids: number[] } | null>(
+		null
+	);
 
-	const FILTERS: { key: FilterKey; label: string }[] = [
-		{ key: 'all', label: 'All' },
-		{ key: 'hr', label: 'HR' },
-		{ key: 'junk', label: 'Junk' },
+	const STATUSES: { key: FilterKey; label: string }[] = [
+		{ key: 'all', label: 'Any status' },
 		{ key: 'downloading', label: 'Downloading' },
 		{ key: 'seeding', label: 'Seeding' },
 		{ key: 'paused', label: 'Paused' },
 		{ key: 'complete', label: 'Complete' }
 	];
 
-	const hrOf = (t: Torrent) => hrInfo(t, store.hrExcluded.includes(t.id));
-	const readyOf = (t: Torrent) => isArchiveReady(t, store.hrExcluded.includes(t.id));
-	const junkIds = $derived(new Set(Object.keys(store.junk).map(Number)));
+	const loaded = $derived(store.lastUpdated > 0);
+	const pipe = (t: Torrent): Pipeline => store.pipelines.get(t.id)!;
+
+	const staged = $derived(store.torrents.filter((t) => inStage(pipe(t), view.stage)));
+
+	/** Folders holding torrents of this stage, for the location filter. */
+	const places = $derived.by(() => {
+		const m = new Map<string, number>();
+		if (view.place) m.set(view.place, 0);
+		for (const t of staged) m.set(t.downloadDir, (m.get(t.downloadDir) ?? 0) + 1);
+		return [...m].sort((a, b) => a[0].localeCompare(b[0]));
+	});
+
+	const narrowed = $derived(
+		view.query.trim() !== '' || view.status !== 'all' || view.place !== ''
+	);
 
 	const filtered = $derived.by(() => {
-		const q = query.trim().toLowerCase();
-		let list = store.torrents.filter((t) => matchesFilter(t, filter, store.hrExcluded, junkIds));
-		if (q) list = list.filter((t) => t.name.toLowerCase().includes(q));
-		const key = sortKey;
-		const dir = sortDir;
-		return [...list].sort((a, b) => {
+		const q = view.query.trim().toLowerCase();
+		const list = staged.filter(
+			(t) =>
+				matchesFilter(t, view.status) &&
+				(!view.place || t.downloadDir === view.place) &&
+				(!q || t.name.toLowerCase().includes(q))
+		);
+		const key = view.sortKey;
+		const dir = view.sortDir;
+		return list.sort((a, b) => {
 			let r = 0;
 			switch (key) {
 				case 'name':
 					r = a.name.localeCompare(b.name);
 					break;
 				case 'progress':
-					r = a.percentDone - b.percentDone;
+					r = progressRank(pipe(a)) - progressRank(pipe(b));
 					break;
 				case 'size':
 					r = a.sizeWhenDone - b.sizeWhenDone;
@@ -192,24 +193,141 @@
 		});
 	});
 
-	const counts = $derived({
-		all: store.torrents.length,
-		hr: store.torrents.filter((t) => matchesFilter(t, 'hr', store.hrExcluded)).length,
-		junk: store.torrents.filter((t) => matchesFilter(t, 'junk', store.hrExcluded, junkIds)).length,
-		downloading: store.torrents.filter((t) => matchesFilter(t, 'downloading')).length,
-		seeding: store.torrents.filter((t) => matchesFilter(t, 'seeding')).length,
-		paused: store.torrents.filter((t) => matchesFilter(t, 'paused')).length,
-		complete: store.torrents.filter((t) => matchesFilter(t, 'complete')).length
+	const filteredBytes = $derived(filtered.reduce((s, t) => s + t.sizeWhenDone, 0));
+	const filteredJunk = $derived(filtered.reduce((s, t) => s + pipe(t).junkBytes, 0));
+
+	/** The yellow stops, in words. */
+	const waiting = $derived.by(() => {
+		const at = (s: StageFilter) => filtered.filter((t) => inStage(pipe(t), s)).length;
+		const jobs = [
+			[at('clean'), 'to clean'],
+			[at('move'), 'to move'],
+			[at('remove'), 'to remove']
+		].filter(([n]) => Number(n) > 0);
+		if (jobs.length === 0) return 'Nothing is waiting for you.';
+		return `Waiting for you: ${jobs.map(([n, what]) => `${Number(n).toLocaleString()} ${what}`).join(', ')}.`;
 	});
+
+	/** What this stage is about, in one line, and the one thing to do there. */
+	const brief = $derived.by(() => {
+		const n = filtered.length;
+		const stopped = filtered.filter(isStopped).length;
+		const size = fmtBytes(filteredBytes);
+		switch (view.stage) {
+			case 'download': {
+				const left = filtered.reduce((s, t) => s + t.leftUntilDone, 0);
+				return {
+					title: plural(n, 'unfinished download'),
+					text: `${n - stopped} running, ${stopped} paused, ${fmtBytes(left)} left to fetch.`
+				};
+			}
+			case 'seed':
+				return {
+					title: `${plural(n, 'torrent')} still ${n === 1 ? 'owes' : 'owe'} seed time`,
+					text: 'Up to 1 GiB seeds 12 h, up to 5 GiB 24 h, larger 48 h. Time only counts while seeding.'
+				};
+			case 'clean':
+				return {
+					title: `${fmtBytes(filteredJunk)} of deselected files on disk`,
+					text: `Left over in ${plural(n, 'torrent')}. Cleaning up keeps every file you selected.`
+				};
+			case 'move':
+				return {
+					title: `${plural(n, 'torrent')} ready to move`,
+					text: `Seed time is done and nothing is left to clean. ${size} in all.`
+				};
+			case 'remove':
+				return {
+					title: `${plural(n, 'torrent')} in the archive`,
+					text: 'Transmission no longer needs these. Removing them keeps the files.'
+				};
+			case 'attention':
+				return {
+					title: `${plural(n, 'torrent')} stopped on an error`,
+					text: 'If a drive is unplugged, reconnect it and resume. If the files moved, set their new folder.'
+				};
+			default:
+				return { title: plural(n, 'torrent'), text: waiting };
+		}
+	});
+
+	const stageAction = $derived.by((): { label: string; run: () => void } | null => {
+		const all = filtered.length > 1 ? `all ${filtered.length.toLocaleString()}` : '';
+		const ids = filtered.map((t) => t.id);
+		if (ids.length === 0) return null;
+		switch (view.stage) {
+			case 'seed': {
+				const idle = filtered.filter(isStopped).map((t) => t.id);
+				if (idle.length === 0) return null;
+				return {
+					label: `Resume ${idle.length} paused`,
+					run: () => void store.actMany(idle, { action: 'start' })
+				};
+			}
+			case 'clean':
+				return { label: `Clean up ${all}…`.replace(' …', '…'), run: () => openDialog('clean', ids) };
+			case 'move':
+				return { label: `Move ${all}…`.replace(' …', '…'), run: () => openDialog('move', ids) };
+			case 'remove':
+				return { label: `Remove ${all}…`.replace(' …', '…'), run: () => openDialog('remove', ids) };
+			default:
+				return null;
+		}
+	});
+
+	const EMPTY: Record<StageFilter, { title: string; text: string }> = {
+		all: {
+			title: 'No torrents yet',
+			text: 'Add a magnet link or .torrent URL and it starts at Download.'
+		},
+		download: {
+			title: 'Every download is finished',
+			text: 'New torrents show up here until all their files have arrived.'
+		},
+		seed: { title: 'No seed time owed', text: hrRuleHint() },
+		clean: {
+			title: 'No junk on disk',
+			text: 'Files you uncheck in a torrent show up here while they still take up space.'
+		},
+		move: {
+			title: 'Nothing waiting to move',
+			text: 'Torrents arrive here once their seed time is done and their junk is gone.'
+		},
+		remove: {
+			title: 'Nothing in the archive yet',
+			text: 'Torrents arrive here after a move and can then leave Transmission.'
+		},
+		attention: { title: 'Nothing needs attention', text: 'Transmission reports no errors.' }
+	};
+
+	function selectStage(stage: StageFilter) {
+		if (stage === view.stage) return;
+		view.stage = stage;
+		// Finder folder-change semantics: switching views drops the selection
+		// instead of keeping rows you can't see
+		clearSelection();
+		if (scroller) scroller.scrollTop = 0;
+	}
+
+	function clearFilters() {
+		view.query = '';
+		view.status = 'all';
+		view.place = '';
+	}
+
+	function openDialog(kind: 'clean' | 'move' | 'relocate' | 'remove', ids: number[]) {
+		ctx = null;
+		dialog = { kind, ids };
+	}
+
+	// ---------- grouping by location ----------
 
 	/** Per-location row counts under the filter but without the search
 	 *  query, so a narrowed group header can read `matches/total`. */
 	const dirTotals = $derived.by(() => {
 		const m = new Map<string, number>();
-		for (const t of store.torrents) {
-			if (!matchesFilter(t, filter, store.hrExcluded, junkIds)) continue;
+		for (const t of staged)
 			m.set(t.downloadDir, (m.get(t.downloadDir) ?? 0) + 1);
-		}
 		return m;
 	});
 
@@ -232,59 +350,45 @@
 	});
 
 	const filteredIds = $derived(renderItems.flatMap((i) => (i.kind === 'row' ? [i.torrent.id] : [])));
-	const selectedTotal = $derived(
-		store.torrents.reduce((s, t) => s + (selection.has(t.id) ? t.sizeWhenDone : 0), 0)
-	);
-	const selHr = $derived(hrCounts([...selection]));
+	const selectedIds = $derived([...selection]);
+	const picked = $derived(summarize(selectedIds));
 	const ctxIds = $derived(ctx?.ids ?? []);
 	const ctxSingle = $derived(ctx?.single ?? null);
-	const ctxHr = $derived(hrCounts(ctxIds));
+	const ctxPicked = $derived(summarize(ctxIds));
 
-	function hrCounts(ids: number[]) {
-		let inGroup = 0;
+	/** What a set of torrents has in common — decides which actions to offer. */
+	function summarize(ids: number[]) {
+		let bytes = 0;
+		let owing = 0;
 		let excluded = 0;
+		let stopped = 0;
+		const junk: number[] = [];
+		const stages = new Set<string>();
 		for (const id of ids) {
 			const t = store.byId(id);
 			if (!t) continue;
-			const info = hrInfo(t, store.hrExcluded.includes(t.id));
-			if (info.inGroup) inGroup++;
-			if (info.excluded) excluded++;
+			const p = pipe(t);
+			bytes += t.sizeWhenDone;
+			stages.add(p.stage);
+			if (p.hr.inGroup) owing++;
+			if (p.hr.excluded) excluded++;
+			if (isStopped(t)) stopped++;
+			if (p.junkBytes > 0) junk.push(id);
 		}
-		return { inGroup, excluded };
+		const next = stages.size === 1 ? [...stages][0] : null;
+		return { bytes, owing, excluded, stopped, junk, next, count: ids.length };
 	}
 
 	function toggle(t: Torrent) {
-		const key = statusInfo(t).key;
-		void store.act(t.id, { action: key === 'paused' ? 'start' : 'stop' });
-	}
-
-	async function confirmAdd() {
-		if (!addUrl.trim()) return;
-		addBusy = true;
-		const ok = await store.add(addUrl.trim());
-		addBusy = false;
-		if (ok) {
-			addOpen = false;
-			addUrl = '';
-		}
-	}
-
-	async function confirmRemove() {
-		if (!removeTarget) return;
-		removeBusy = true;
-		const ok = await store.act(removeTarget.id, {
-			action: 'remove',
-			deleteData: removeDeleteData
-		});
-		removeBusy = false;
-		if (ok) removeTarget = null;
+		void store.act(t.id, { action: isStopped(t) ? 'start' : 'stop' });
 	}
 
 	// ---------- selection + context menu ----------
 
-	// drop ids whose torrents disappeared (removed here or elsewhere)
+	// drop ids that left this stage (removed, moved along, sorted out elsewhere):
+	// a bulk action must not reach rows that are no longer here
 	$effect(() => {
-		const live = new Set(store.torrents.map((t) => t.id));
+		const live = new Set(staged.map((t) => t.id));
 		for (const id of [...selection]) {
 			if (!live.has(id)) selection.delete(id);
 		}
@@ -319,17 +423,17 @@
 	}
 
 	function onWindowClick(e: MouseEvent) {
-		ctx = null;
 		const el = e.target instanceof Element ? e.target : null;
-		if (el?.closest('.ctx-menu, .columns-menu, .cols-btn, .col-resize, .modal, .modal-backdrop, .toast'))
-			return;
+		if (el?.closest('.more-btn')) return;
+		ctx = null;
+		if (el?.closest('.menu, .view-btn, .col-resize, .modal, .toast, .sel-bar')) return;
 		if (colsOpen) closeCols();
 		// don't fight text selection or interactive controls
 		if (window.getSelection()?.toString()) return;
 		if (el?.closest('a, button, input, select, textarea, label')) return;
 		const id = rowIdFrom(e);
 		if (id === null) {
-			clearSelection();
+			if (el?.closest('.list')) clearSelection();
 			return;
 		}
 		const upd = applySelection(
@@ -352,11 +456,13 @@
 		return document.querySelector(`tr[data-torrent-id="${id}"] a.t-name`);
 	}
 
-	// the menu takes focus when it opens, whichever way it was opened
+	// the menu takes focus when it opens, and moves up when it would overflow
 	$effect(() => {
-		if (ctx && ctxMenuEl) {
-			void tick().then(() => ctxMenuEl?.querySelector<HTMLElement>('button.ctx-item')?.focus());
-		}
+		if (!ctx || !ctxMenuEl) return;
+		const el = ctxMenuEl;
+		const y = Math.max(8, Math.min(ctx.y, window.innerHeight - el.offsetHeight - 8));
+		if (y !== ctx.y) ctx.y = y;
+		void tick().then(() => el.querySelector<HTMLElement>('button.menu-item')?.focus());
 	});
 
 	/** Finder semantics: the menu acts on the whole selection when the
@@ -367,13 +473,19 @@
 			anchorId = id;
 		}
 		const ids = [...selection];
+		if (colsOpen) closeCols();
 		ctxOpener = opener;
 		ctx = {
 			ids,
 			single: ids.length === 1 ? (store.byId(ids[0]) ?? null) : null,
 			x: Math.max(8, Math.min(x, window.innerWidth - 250)),
-			y: Math.max(8, Math.min(y, window.innerHeight - 380))
+			y
 		};
+	}
+
+	function openRowMenu(e: MouseEvent & { currentTarget: HTMLElement }, id: number) {
+		const r = e.currentTarget.getBoundingClientRect();
+		openCtx(id, r.right - 230, r.bottom + 4, e.currentTarget);
 	}
 
 	function closeCtx() {
@@ -474,7 +586,7 @@
 	$effect(() => {
 		if (colsOpen && colsMenuEl) {
 			void tick().then(() =>
-				colsMenuEl?.querySelector<HTMLElement>('button.cols-item:not([disabled])')?.focus()
+				colsMenuEl?.querySelector<HTMLElement>('button.menu-item:not([disabled])')?.focus()
 			);
 		}
 	});
@@ -486,7 +598,7 @@
 		}
 		const r = colsBtnEl?.getBoundingClientRect();
 		colsPos = {
-			x: Math.max(8, Math.min(r?.left ?? 8, window.innerWidth - 250)),
+			x: Math.max(8, Math.min((r?.right ?? 8) - 230, window.innerWidth - 250)),
 			y: Math.max(8, Math.min((r?.bottom ?? 0) + 6, window.innerHeight - 400))
 		};
 		colsOpen = true;
@@ -546,7 +658,7 @@
 				closeCtx(); // the menu is a detour, not a tab trap
 				return;
 			}
-			roveMenuItems(ctxMenuEl, 'button.ctx-item', e);
+			roveMenuItems(ctxMenuEl, 'button.menu-item', e);
 			return;
 		}
 		if (colsOpen) {
@@ -559,7 +671,7 @@
 				closeCols(); // the menu is a detour, not a tab trap
 				return;
 			}
-			roveMenuItems(colsMenuEl, 'button.cols-item:not([disabled])', e);
+			roveMenuItems(colsMenuEl, 'button.menu-item:not([disabled])', e);
 			return;
 		}
 		// keyboard selection lives on the torrent-name links (one tab stop per row)
@@ -585,14 +697,21 @@
 				}
 			}
 		}
+		const typing =
+			e.target instanceof Element &&
+			e.target.closest('input, textarea, select, [contenteditable]') !== null;
+		if (e.key === '/' && !typing) {
+			e.preventDefault();
+			searchEl?.focus();
+			return;
+		}
 		if (e.key === 'Escape') {
 			clearSelection();
 			return;
 		}
 		if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
 			// let ⌘A behave normally while typing in the search box
-			if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable]'))
-				return;
+			if (typing) return;
 			e.preventDefault();
 			setAllSelection(filteredIds);
 			anchorId = filteredIds[0] ?? null;
@@ -625,49 +744,19 @@
 		}
 	}
 
-	function sumSize(ids: number[]) {
-		return ids.reduce((s, id) => s + (store.byId(id)?.sizeWhenDone ?? 0), 0);
-	}
+	// ---------- scroll position survives a trip to a torrent's page ----------
 
-	function openBulkMove(ids: number[]) {
-		ctx = null;
-		bulkMoveIds = ids;
-		bulkMoveLocation = store.config?.moveDestination ?? '';
-		bulkMoveData = true;
-		bulkMoveOpen = true;
-	}
+	let scroller: HTMLElement | undefined = $state();
+	let searchEl: HTMLInputElement | undefined = $state();
 
-	async function confirmBulkMove() {
-		if (!bulkMoveLocation.trim()) return;
-		bulkMoveBusy = true;
-		const ok = await store.actMany(bulkMoveIds, {
-			action: 'move',
-			location: bulkMoveLocation.trim(),
-			move: bulkMoveData
-		});
-		bulkMoveBusy = false;
-		if (ok) bulkMoveOpen = false;
-	}
+	onMount(() => {
+		const top = view.scrollTop;
+		if (top > 0) void tick().then(() => scroller && (scroller.scrollTop = top));
+	});
 
-	function openBulkRemove(ids: number[]) {
-		ctx = null;
-		bulkRemoveIds = ids;
-		bulkRemoveTotal = sumSize(ids);
-		bulkRemoveDeleteData = false;
-		bulkRemoveOpen = true;
-	}
-
-	async function confirmBulkRemove() {
-		bulkRemoveBusy = true;
-		const ok = await store.actMany(bulkRemoveIds, {
-			action: 'remove',
-			deleteData: bulkRemoveDeleteData
-		});
-		bulkRemoveBusy = false;
-		if (ok) {
-			bulkRemoveOpen = false;
-			clearSelection();
-		}
+	function onListScroll(e: Event & { currentTarget: HTMLElement }) {
+		view.scrollTop = e.currentTarget.scrollTop;
+		closePopups();
 	}
 </script>
 
@@ -677,496 +766,884 @@
 	ondblclick={onWindowDblclick}
 	oncontextmenu={onWindowContext}
 	onkeydown={onWindowKeydown}
-	onscroll={closePopups}
 	onresize={closePopups}
 />
 
-<section class="page">
-	<div class="toolbar">
-		<div class="chips">
-			{#each FILTERS as f (f.key)}
-				<button
-					class="chip {filter === f.key ? 'active' : ''}"
-					aria-pressed={filter === f.key}
-					onclick={() => {
-						// Finder folder-change semantics: switching views drops
-						// the selection instead of keeping rows you can't see
-						if (filter !== f.key) {
-							filter = f.key;
-							clearSelection();
-						}
-					}}
-				>
-					{f.label} <span class="chip-count">{counts[f.key]}</span>
-				</button>
-			{/each}
-		</div>
-		<div class="toolbar-right">
-			<input
-				class="search"
-				type="search"
-				placeholder="Search torrents…"
-				aria-label="Search torrents"
-				bind:value={query}
-			/>
-			<button
-				class="icon-btn cols-btn"
-				class:on={grouping.groupBy !== 'none'}
-				title="Choose columns"
-				aria-label="Choose columns"
-				aria-haspopup="menu"
-				aria-expanded={colsOpen}
-				bind:this={colsBtnEl}
-				onclick={toggleColsMenu}
-			>
-				▦
-			</button>
-			<button class="btn primary" onclick={() => (addOpen = true)}>+ Add</button>
-		</div>
-	</div>
+{#snippet actions(ids: number[], sum: ReturnType<typeof summarize>)}
+	{#if sum.stopped > 0}
+		<button class="btn small" onclick={() => bulk(ids, 'start')}><Icon name="play" size={13} />Resume</button>
+	{/if}
+	{#if sum.stopped < ids.length}
+		<button class="btn small" onclick={() => bulk(ids, 'stop')}><Icon name="pause" size={13} />Pause</button>
+	{/if}
+	<button class="btn small" onclick={() => bulk(ids, 'verify')}>Verify</button>
+	{#if sum.owing > 0}
+		<button class="btn small" onclick={() => bulkHr(ids, 'exclude')}>Skip seed time</button>
+	{/if}
+	{#if sum.excluded > 0}
+		<button class="btn small" onclick={() => bulkHr(ids, 'include')}>Restore seed time</button>
+	{/if}
+	<span class="sel-sep"></span>
+	{#if sum.junk.length > 0}
+		<button class="btn small" class:go={sum.next === 'clean'} onclick={() => openDialog('clean', sum.junk)}>Clean up…</button>
+	{/if}
+	{#if sum.next === 'attention'}
+		<button class="btn small" onclick={() => openDialog('relocate', ids)}>Set folder…</button>
+	{:else}
+		<button class="btn small" class:go={sum.next === 'move'} onclick={() => openDialog('move', ids)}>Move…</button>
+	{/if}
+	<button class="btn small" class:go={sum.next === 'remove'} onclick={() => openDialog('remove', ids)}>Remove…</button>
+{/snippet}
 
-	{#if !store.connected && store.error}
-		<div class="empty-state">
-			<h3>Cannot reach Transmission</h3>
+<div class="band">
+	<PipelineNav active={view.stage} onselect={selectStage} />
+</div>
+
+{#if loaded && !store.connected}
+	<div class="offline" role="alert">
+		<Icon name="warning" />
+		<span>
+			Can’t reach Transmission. This is the list as of
+			{new Date(store.lastUpdated).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })};
+			txdl keeps retrying.
+		</span>
+		<button class="btn small" onclick={() => void store.refresh()}>Retry now</button>
+	</div>
+{/if}
+
+<section class="list">
+	{#if !loaded && store.error}
+		<div class="empty">
+			<h2>Can’t reach Transmission</h2>
 			<p>{store.error}</p>
-			<p class="hint">
-				Check that Transmission is running with RPC enabled, and — when running this app in Docker —
-				that <code>rpc-bind-address</code> allows connections from <code>host.docker.internal</code>.
-				See the README for the one-time Transmission settings.
-			</p>
-			<div class="empty-actions">
-				<button class="btn sm" onclick={() => void store.refresh()}>Retry now</button>
-			</div>
-			<p class="hint">The list also retries on its own every 2 seconds.</p>
-		</div>
-	{:else if filtered.length === 0}
-		<div class="empty-state">
-			<h3>{store.torrents.length === 0 ? 'No torrents' : 'Nothing matches'}</h3>
 			<p>
-				{store.torrents.length === 0
-					? 'Add a magnet link or .torrent URL to get started.'
-					: 'Try a different filter or search.'}
+				Check that Transmission is open and remote access is on. If txdl runs in Docker,
+				<code>rpc-bind-address</code> must also allow connections from
+				<code>host.docker.internal</code>.
 			</p>
-			{#if store.torrents.length > 0}
-				<div class="empty-actions">
-					{#if query.trim()}
-						<button class="btn sm" onclick={() => (query = '')}>Clear search</button>
-					{/if}
-					{#if filter !== 'all'}
-						<button class="btn sm" onclick={() => (filter = 'all')}>Show all</button>
-					{/if}
-				</div>
-			{/if}
+			<button class="btn" onclick={() => void store.refresh()}>Retry now</button>
 		</div>
 	{:else}
-		<div class="table-wrap tall">
-			<table
-				class="torrent-table"
-				role="grid"
-				aria-label="Torrents"
-				style="min-width: {tableMinWidth(prefs)}px"
-			>
-				<colgroup>
-					<col style="width: {prefs.nameWidth}px" />
-					{#each dataCols as col (col.key)}
-						<col style="width: {col.width}px" />
+		<div class="tools">
+			<div class="brief">
+				{#if loaded}
+					<div>
+						<h1>{brief.title}</h1>
+						<p>{brief.text}</p>
+					</div>
+					{#if stageAction}
+						<button class="btn go" onclick={stageAction.run}>{stageAction.label}</button>
+					{/if}
+				{:else}
+					<div class="ghost" aria-hidden="true"></div>
+				{/if}
+			</div>
+			<div class="filters">
+				<label class="search">
+					<span class="visually-hidden">Search torrents</span>
+					<Icon name="search" />
+					<input type="search" placeholder="Search" title="Press / to search" bind:this={searchEl} bind:value={view.query} />
+				</label>
+				<select
+					aria-label="Status"
+					class:set={view.status !== 'all'}
+					bind:value={() => view.status, (v) => { view.status = v; clearSelection(); }}
+				>
+					{#each STATUSES as s (s.key)}
+						<option value={s.key}>{s.label}</option>
 					{/each}
-					<col style="width: {ACTIONS_WIDTH}px" />
-				</colgroup>
-				<thead>
-					<tr>
-						<th class="col-name" scope="col" aria-sort={ariaSortOf(NAME_COL)}>
-							<button class="th-sort" onclick={() => sortBy(NAME_COL)} title="Sort by name">
-								<span class="th-label">Name</span>
-								<span class="th-arrow" class:on={sortKey === 'name'} aria-hidden="true">
-									{sortDir === 1 ? '↑' : '↓'}
-								</span>
-							</button>
-							<!-- a focusable, adjustable separator is the ARIA-correct resize
-							     widget; the checker just doesn't model it -->
-							<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-							<span
-								class="col-resize"
-								class:active={resizing}
-								role="separator"
-								aria-orientation="vertical"
-								aria-label="Resize Name column"
-								aria-valuemin={NAME_WIDTH_MIN}
-								aria-valuemax={NAME_WIDTH_MAX}
-								aria-valuenow={prefs.nameWidth}
-								title="Drag to resize · double-click to reset"
-								tabindex="0"
-								onpointerdown={onResizePointerDown}
-								onpointermove={onResizePointerMove}
-								onpointerup={onResizePointerEnd}
-								onpointercancel={onResizePointerEnd}
-								onkeydown={onResizeKeydown}
-								ondblclick={() => (prefs.nameWidth = DEFAULT_NAME_WIDTH)}
-							></span>
-						</th>
-						{#each dataCols as col (col.key)}
-							<th
-								scope="col"
-								class={col.headerClass ?? undefined}
-								aria-label={col.menuLabel}
-								aria-sort={ariaSortOf(col)}
-							>
-								{#if col.sortKey}
-									<button
-										class="th-sort"
-										onclick={() => sortBy(col)}
-										title="Sort by {col.menuLabel}"
-									>
-										<span class="th-label">{col.label}</span>
-										<span class="th-arrow" class:on={sortKey === col.sortKey} aria-hidden="true">
-											{sortDir === 1 ? '↑' : '↓'}
-										</span>
-									</button>
-								{:else}
-									{col.label}
-								{/if}
-							</th>
-						{/each}
-						<th class="col-actions" scope="col"></th>
-					</tr>
-				</thead>
-				<tbody>
-					{#snippet row(t: Torrent)}
-						<tr
-							data-torrent-id={t.id}
-							class:selected={selection.has(t.id)}
-							class:hr={hrOf(t).inGroup}
-							class:ready={readyOf(t)}
-							aria-selected={selection.has(t.id)}
-						>
-							<td class="col-name">
-								<div class="name-cell">
-									<a class="t-name" href="/torrent/{t.id}" title={t.name}>{t.name}</a>
-									{#if hrOf(t).inGroup}
-										<span
-											class="hr-badge"
-											title="Hit &amp; Run — seeded {fmtDuration(hrOf(t).seeded)} of {fmtHours(hrOf(t).required)} ({fmtDuration(hrOf(t).remaining)} to go). {hrRuleHint()}"
-										>
-											HR {fmtHours(hrOf(t).seeded)}/{fmtHours(hrOf(t).required)}
-										</span>
-									{/if}
-									{#if readyOf(t)}
-										<span class="ready-badge" title={archiveReadyHint()}>✓ ready</span>
-									{/if}
-									{#if store.junk[t.id]}
-										{@const j = store.junk[t.id]}
-										<span
-											class="junk-badge"
-											title="{j.count} unselected file{j.count === 1 ? '' : 's'} still on disk — open the torrent to clean up ({fmtBytes(j.bytes)} reclaimable)"
-										>
-											✦ {fmtBytes(j.bytes)} junk
-										</span>
-									{/if}
-								</div>
-							</td>
-							{#each dataCols as col (col.key)}
-								{#if col.key === 'status'}
-									<td><StatusBadge torrent={t} /></td>
-								{:else if col.key === 'progress'}
-									<td>
-										<div class="prog-cell">
-											<ProgressBar value={t.percentDone} />
-											<span class="prog-label">
-												{fmtPercent(t.percentDone)}
-												{#if t.percentDone < 1 && statusInfo(t).key === 'downloading'}
-													· ETA {fmtEta(t.eta)}
-												{/if}
-											</span>
-										</div>
-									</td>
-								{:else if col.key === 'size'}
-									<td class="num">{fmtBytes(t.sizeWhenDone)}</td>
-								{:else if col.key === 'rateDown'}
-									<td class="num dim">{fmtSpeed(t.rateDownload)}</td>
-								{:else if col.key === 'rateUp'}
-									<td class="num dim">{fmtSpeed(t.rateUpload)}</td>
-								{:else if col.key === 'ratio'}
-									<td class="num">{fmtRatio(t.uploadRatio)}</td>
-								{:else if col.key === 'seeded'}
-									<td class="num dim">{fmtDuration(t.secondsSeeding)}</td>
-								{/if}
-							{/each}
-							<td class="col-actions">
-								<button
-									class="icon-btn"
-									title="Play video in browser"
-									aria-label="Play video in browser"
-									onclick={() => void quickPlay(t)}
-								>
-									▷
-								</button>
-								<button
-									class="icon-btn"
-									title={statusInfo(t).key === 'paused' ? 'Resume' : 'Pause'}
-									aria-label={statusInfo(t).key === 'paused' ? 'Resume' : 'Pause'}
-									onclick={() => toggle(t)}
-								>
-									{statusInfo(t).key === 'paused' ? '▶' : '❚❚'}
-								</button>
-								<button
-									class="icon-btn danger-act"
-									title="Remove torrent…"
-									aria-label="Remove torrent…"
-									onclick={() => {
-										removeTarget = t;
-										removeDeleteData = false;
-									}}
-								>
-									✕
-								</button>
-							</td>
-						</tr>
-					{/snippet}
-					{#each renderItems as item (item.kind === 'group' ? `g:${item.group.key}` : item.torrent.id)}
-						{#if item.kind === 'group'}
-							{@const g = item.group}
-							{@const matched = g.rows.length}
-							{@const total = dirTotals.get(g.key) ?? matched}
-							<tr class="group-row">
-								<td colspan={dataCols.length + 2}>
-									<button
-										class="group-toggle"
-										aria-expanded={!collapsedDirs.has(g.key)}
-										title={g.key}
-										onclick={() => toggleGroup(g.key)}
-									>
-										<span class="group-caret" aria-hidden="true">
-											{collapsedDirs.has(g.key) ? '▸' : '▾'}
-										</span>
-										<span class="group-path">{g.key}</span>
-										<span class="group-meta">
-											{total > matched ? `${matched}/${total}` : matched}
-											· {fmtBytes(g.rows.reduce((s, t) => s + t.sizeWhenDone, 0))}
-										</span>
-									</button>
-								</td>
-							</tr>
-						{:else}
-							{@render row(item.torrent)}
-						{/if}
+				</select>
+				<select
+					aria-label="Location"
+					class="place"
+					class:set={view.place !== ''}
+					bind:value={() => view.place, (v) => { view.place = v; clearSelection(); }}
+				>
+					<option value="">Any location</option>
+					{#each places as [dir, n] (dir)}
+						<option value={dir}>{dir} ({n})</option>
 					{/each}
-				</tbody>
-			</table>
+				</select>
+				<button
+					class="btn view-btn"
+					aria-haspopup="menu"
+					aria-expanded={colsOpen}
+					bind:this={colsBtnEl}
+					onclick={toggleColsMenu}
+				>
+					<Icon name="columns" />View
+				</button>
+			</div>
 		</div>
+
+		{#if !loaded}
+			<div class="skeleton" role="status" aria-label="Loading torrents">
+				{#each { length: 12 } as _, i (i)}
+					<span style="--w: {38 + ((i * 29) % 47)}%"></span>
+				{/each}
+			</div>
+		{:else if filtered.length === 0}
+			<div class="empty">
+				{#if narrowed && staged.length > 0}
+					<h2>Nothing matches</h2>
+					<p>{plural(staged.length, 'torrent')} here, none with these filters.</p>
+					<button class="btn" onclick={clearFilters}>Clear filters</button>
+				{:else}
+					<h2>{EMPTY[view.stage].title}</h2>
+					<p>{EMPTY[view.stage].text}</p>
+				{/if}
+			</div>
+		{:else}
+			<div class="scroller" class:stale={!store.connected} bind:this={scroller} onscroll={onListScroll}>
+				<table role="grid" aria-label="Torrents" aria-multiselectable="true" style="min-width: {tableMinWidth(prefs)}px">
+					<colgroup>
+						<col style="width: {prefs.nameWidth}px" />
+						{#each dataCols as col (col.key)}
+							<!-- Progress takes the slack; every other column keeps its width -->
+							<col style={col.key === 'progress' ? undefined : `width: ${col.width}px`} />
+						{/each}
+						<col style="width: {ACTIONS_WIDTH}px" />
+					</colgroup>
+					<thead>
+						<tr>
+							<th scope="col" aria-sort={ariaSortOf(NAME_COL)}>
+								{@render sorter(NAME_COL)}
+								<!-- a focusable, adjustable separator is the ARIA-correct resize
+								     widget; the checker just doesn't model it -->
+								<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+								<span
+									class="col-resize"
+									class:active={resizing}
+									role="separator"
+									aria-orientation="vertical"
+									aria-label="Resize Name column"
+									aria-valuemin={NAME_WIDTH_MIN}
+									aria-valuemax={NAME_WIDTH_MAX}
+									aria-valuenow={prefs.nameWidth}
+									title="Drag to resize, double-click to reset"
+									tabindex="0"
+									onpointerdown={onResizePointerDown}
+									onpointermove={onResizePointerMove}
+									onpointerup={onResizePointerEnd}
+									onpointercancel={onResizePointerEnd}
+									onkeydown={onResizeKeydown}
+									ondblclick={() => (prefs.nameWidth = DEFAULT_NAME_WIDTH)}
+								></span>
+							</th>
+							{#each dataCols as col (col.key)}
+								<th scope="col" class={col.headerClass} aria-label={col.menuLabel} aria-sort={ariaSortOf(col)}>
+									{#if col.sortKey}
+										{@render sorter(col)}
+									{:else}
+										{col.label}
+									{/if}
+								</th>
+							{/each}
+							<th scope="col"><span class="visually-hidden">Actions</span></th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each renderItems as item (item.kind === 'group' ? `g:${item.group.key}` : item.torrent.id)}
+							{#if item.kind === 'group'}
+								{@render section(item.group)}
+							{:else}
+								{@render row(item.torrent, pipe(item.torrent))}
+							{/if}
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		{/if}
 	{/if}
 </section>
 
-<Modal open={addOpen} title="Add torrent" onclose={() => (addOpen = false)}>
-	<form
-		onsubmit={(e) => {
-			e.preventDefault();
-			void confirmAdd();
-		}}
-	>
-		<label class="field">
-			<span>Magnet link or .torrent URL</span>
-			<input type="text" placeholder="magnet:?xt=urn:btih:…" bind:value={addUrl} />
-		</label>
-		<p class="hint">Transmission fetches the URL itself; local file upload is not in this MVP.</p>
-	</form>
-	{#snippet footer()}
-		<button class="btn" onclick={() => (addOpen = false)} disabled={addBusy}>Cancel</button>
-		<button class="btn primary" onclick={() => void confirmAdd()} disabled={addBusy || !addUrl.trim()}>
-			{addBusy ? 'Adding…' : 'Add'}
-		</button>
-	{/snippet}
-</Modal>
+{#snippet sorter(col: ColumnDef)}
+	<button class="sort" onclick={() => sortBy(col)} title="Sort by {col.menuLabel.toLowerCase()}">
+		{col.label}
+		<span class="arrow" class:on={view.sortKey === col.sortKey}>
+			<Icon name={view.sortDir === 1 ? 'up' : 'down'} size={12} />
+		</span>
+	</button>
+{/snippet}
 
-{#if removeTarget}
-	<Modal open title="Remove torrent" onclose={() => (removeTarget = null)}>
-		<p class="confirm-message">Remove <strong>{removeTarget.name}</strong> from the list?</p>
-		<label class="check-row">
-			<input type="checkbox" bind:checked={removeDeleteData} />
-			<span>
-				Also delete downloaded data ({fmtBytes(removeTarget.sizeWhenDone)}) — <em>cannot be undone</em>
-			</span>
-		</label>
-		{#snippet footer()}
-			<button class="btn" onclick={() => (removeTarget = null)} disabled={removeBusy}>Cancel</button>
-			<button class="btn danger" onclick={() => void confirmRemove()} disabled={removeBusy}>
-				{removeBusy ? 'Removing…' : removeDeleteData ? 'Remove + delete data' : 'Remove from list'}
+{#snippet section(g: TorrentGroup)}
+	{@const total = dirTotals.get(g.key) ?? g.rows.length}
+	{@const shut = collapsedDirs.has(g.key)}
+	<tr class="group">
+		<td colspan={dataCols.length + 2}>
+			<button aria-expanded={!shut} onclick={() => toggleGroup(g.key)}>
+				<Icon name={shut ? 'chevronRight' : 'chevronDown'} size={14} />
+				<span class="group-path">{g.key}</span>
+				<span class="dim">
+					{total > g.rows.length ? `${g.rows.length} of ` : ''}{plural(total, 'torrent')},
+					{fmtBytes(g.rows.reduce((s, t) => s + t.sizeWhenDone, 0))}
+				</span>
 			</button>
-		{/snippet}
-	</Modal>
-{/if}
+		</td>
+	</tr>
+{/snippet}
+
+{#snippet row(t: Torrent, p: Pipeline)}
+	{@const stopped = isStopped(t)}
+	<tr data-torrent-id={t.id} class:selected={selection.has(t.id)} aria-selected={selection.has(t.id)}>
+		<td class="cell-name"><a class="t-name" href="/torrent/{t.id}" title={t.name}>{t.name}</a></td>
+		{#each dataCols as col (col.key)}
+			{#if col.key === 'progress'}
+				<td class="cell-progress">
+					<div class="where">
+						<Track pipeline={p} />
+						<span
+							class="standing"
+							class:broken={p.stage === 'attention'}
+							title={p.stage === 'attention' ? t.errorString : p.stage === 'seed' ? hrRuleHint() : undefined}
+						>
+							{#if p.stage === 'attention'}<Icon name="warning" size={14} />{/if}
+							{standing(t, p)}
+						</span>
+						{#if p.junkBytes > 0 && p.stage !== 'clean'}
+							<span class="tag" title="Deselected files still on disk">{fmtBytes(p.junkBytes)} junk</span>
+						{/if}
+						{#if t.error !== 0 && p.stage !== 'attention'}
+							<span class="tracker" title={t.errorString}><Icon name="warning" size={14} /><span>{t.errorString}</span></span>
+						{/if}
+					</div>
+				</td>
+			{:else if col.key === 'status'}
+				<td class="cell-status" class:dim={stopped}>{statusInfo(t).label}</td>
+			{:else if col.key === 'size'}
+				<td class="num cell-size">{fmtBytes(t.sizeWhenDone)}</td>
+			{:else if col.key === 'rateDown'}
+				<td class="num" class:dim={t.rateDownload <= 0}>{fmtSpeed(t.rateDownload)}</td>
+			{:else if col.key === 'rateUp'}
+				<td class="num" class:dim={t.rateUpload <= 0}>{fmtSpeed(t.rateUpload)}</td>
+			{:else if col.key === 'ratio'}
+				<td class="num">{fmtRatio(t.uploadRatio)}</td>
+			{:else if col.key === 'seeded'}
+				<td class="num">{fmtDuration(t.secondsSeeding)}</td>
+			{/if}
+		{/each}
+		<td class="cell-actions">
+			<button class="icon-btn quiet" title="Play the largest video" aria-label="Play the largest video" onclick={() => void quickPlay(t)}>
+				<Icon name="watch" />
+			</button>
+			<button
+				class="icon-btn quiet"
+				title={stopped ? 'Resume' : 'Pause'}
+				aria-label={stopped ? 'Resume' : 'Pause'}
+				onclick={() => toggle(t)}
+			>
+				<Icon name={stopped ? 'play' : 'pause'} size={14} />
+			</button>
+			<button class="icon-btn more-btn" title="More actions" aria-label="More actions" aria-haspopup="menu" onclick={(e) => openRowMenu(e, t.id)}>
+				<Icon name="more" />
+			</button>
+		</td>
+	</tr>
+{/snippet}
 
 {#if selection.size > 0}
-	<div class="sel-bar" role="toolbar" aria-label="Actions for selected torrents">
-		<span class="sel-count" aria-live="polite">
-			{selection.size} selected · {fmtBytes(selectedTotal)}
-		</span>
+	<div class="sel-bar band on-band" role="toolbar" aria-label="Actions for selected torrents">
+		<span class="sel-count" aria-live="polite">{selection.size.toLocaleString()} selected, {fmtBytes(picked.bytes)}</span>
 		<div class="sel-actions">
-			<button class="btn sm" onclick={() => void store.actMany([...selection], { action: 'start' })}>
-				<span aria-hidden="true">▶</span> Resume
-			</button>
-			<button class="btn sm" onclick={() => void store.actMany([...selection], { action: 'stop' })}>
-				<span aria-hidden="true">❚❚</span> Pause
-			</button>
-			<button class="btn sm" onclick={() => void store.actMany([...selection], { action: 'verify' })}>
-				Verify
-			</button>
-			{#if selHr.inGroup > 0}
-				<button class="btn sm" onclick={() => void store.setHr([...selection], 'exclude')}>
-					Exclude from HR{selHr.inGroup > 1 ? ` (${selHr.inGroup})` : ''}
-				</button>
-			{/if}
-			{#if selHr.excluded > 0}
-				<button class="btn sm" onclick={() => void store.setHr([...selection], 'include')}>
-					Add back to HR{selHr.excluded > 1 ? ` (${selHr.excluded})` : ''}
-				</button>
-			{/if}
-			<button class="btn sm" onclick={() => openBulkMove([...selection])}>Move to HDD…</button>
-			<span class="sel-sep" aria-hidden="true"></span>
-			<button class="btn sm danger" onclick={() => openBulkRemove([...selection])}>Remove…</button>
+			{@render actions(selectedIds, picked)}
 		</div>
-		<button class="icon-btn" title="Clear selection (Esc)" aria-label="Clear selection" onclick={() => clearSelection()}>
-			✕
+		<button class="icon-btn" title="Clear selection (Esc)" aria-label="Clear selection" onclick={clearSelection}>
+			<Icon name="close" />
 		</button>
 	</div>
 {/if}
 
 {#if ctx}
-	<div class="ctx-menu" role="menu" bind:this={ctxMenuEl} style="left: {ctx.x}px; top: {ctx.y}px">
+	{@const ids = ctxIds}
+	<div class="menu" role="menu" bind:this={ctxMenuEl} style="left: {ctx.x}px; top: {ctx.y}px">
 		{#if ctxSingle}
-			<button class="ctx-item" role="menuitem" onclick={() => void openDetail(ctxSingle!.id)}>
-				Open details
-			</button>
-			<button class="ctx-item" role="menuitem" onclick={() => void copyMagnet(ctxSingle!)}>
-				Copy magnet link
-			</button>
-			<div class="ctx-sep" role="separator"></div>
+			{@const t = ctxSingle}
+			<button class="menu-item" role="menuitem" onclick={() => void openDetail(t.id)}><Icon name="info" />Open details</button>
+			<button class="menu-item" role="menuitem" onclick={() => void quickPlay(t)}><Icon name="watch" />Play video</button>
+			<button class="menu-item" role="menuitem" onclick={() => void copyMagnet(t)}><Icon name="link" />Copy magnet link</button>
+			<div class="menu-sep" role="separator"></div>
 		{/if}
-		<button class="ctx-item" role="menuitem" onclick={() => bulk(ctxIds, 'start')}>Resume</button>
-		<button class="ctx-item" role="menuitem" onclick={() => bulk(ctxIds, 'stop')}>Pause</button>
-		<button class="ctx-item" role="menuitem" onclick={() => bulk(ctxIds, 'verify')}>Verify</button>
-		<div class="ctx-sep" role="separator"></div>
-		{#if ctxHr.inGroup > 0}
-			<button class="ctx-item" role="menuitem" onclick={() => bulkHr(ctxIds, 'exclude')}>
-				Exclude from HR{ctxHr.inGroup > 1 ? ` (${ctxHr.inGroup})` : ''}
-			</button>
+		{#if ctxPicked.stopped > 0}
+			<button class="menu-item" role="menuitem" onclick={() => bulk(ids, 'start')}><Icon name="play" />Resume</button>
 		{/if}
-		{#if ctxHr.excluded > 0}
-			<button class="ctx-item" role="menuitem" onclick={() => bulkHr(ctxIds, 'include')}>
-				Add back to HR{ctxHr.excluded > 1 ? ` (${ctxHr.excluded})` : ''}
-			</button>
+		{#if ctxPicked.stopped < ids.length}
+			<button class="menu-item" role="menuitem" onclick={() => bulk(ids, 'stop')}><Icon name="pause" />Pause</button>
 		{/if}
-		<button class="ctx-item" role="menuitem" onclick={() => openBulkMove(ctxIds)}>Move to HDD…</button>
-		<div class="ctx-sep" role="separator"></div>
-		<button class="ctx-item danger" role="menuitem" onclick={() => openBulkRemove(ctxIds)}>
-			Remove…
+		<button class="menu-item" role="menuitem" onclick={() => bulk(ids, 'verify')}><Icon name="verify" />Verify files</button>
+		{#if ctxPicked.owing > 0}
+			<button class="menu-item" role="menuitem" onclick={() => bulkHr(ids, 'exclude')}><Icon name="clock" />Skip seed time</button>
+		{/if}
+		{#if ctxPicked.excluded > 0}
+			<button class="menu-item" role="menuitem" onclick={() => bulkHr(ids, 'include')}><Icon name="clock" />Restore seed time</button>
+		{/if}
+		<div class="menu-sep" role="separator"></div>
+		{#if ctxPicked.junk.length > 0}
+			<button class="menu-item" role="menuitem" onclick={() => openDialog('clean', ctxPicked.junk)}><Icon name="trash" />Clean up…</button>
+		{/if}
+		<button class="menu-item" role="menuitem" onclick={() => openDialog(ctxPicked.next === 'attention' ? 'relocate' : 'move', ids)}>
+			<Icon name="folder" />{ctxPicked.next === 'attention' ? 'Set folder…' : 'Move…'}
 		</button>
+		<button class="menu-item danger" role="menuitem" onclick={() => openDialog('remove', ids)}><Icon name="close" />Remove…</button>
 	</div>
 {/if}
+
+{#snippet option(role: 'menuitemcheckbox' | 'menuitemradio', checked: boolean, label: string, run: () => void)}
+	<button class="menu-item" {role} aria-checked={checked} onclick={run}>
+		<span class="check">{#if checked}<Icon name="check" size={14} />{/if}</span>
+		{label}
+	</button>
+{/snippet}
 
 {#if colsOpen}
-	<div
-		class="ctx-menu columns-menu"
-		role="menu"
-		aria-label="Table columns"
-		bind:this={colsMenuEl}
-		style="left: {colsPos.x}px; top: {colsPos.y}px"
-	>
-		<div class="cols-title">Columns</div>
-		<button class="ctx-item cols-item" role="menuitemcheckbox" aria-checked="true" disabled>
-			<span class="cols-check" aria-hidden="true">✓</span>
-			Name <span class="cols-hint">always shown</span>
-		</button>
+	<div class="menu" role="menu" aria-label="View options" bind:this={colsMenuEl} style="left: {colsPos.x}px; top: {colsPos.y}px">
+		<div class="menu-title">Group by</div>
+		{@render option('menuitemradio', grouping.groupBy === 'none', 'Nothing', () => (grouping = { ...grouping, groupBy: 'none' }))}
+		{@render option('menuitemradio', grouping.groupBy === 'location', 'Location', () => (grouping = { ...grouping, groupBy: 'location' }))}
+		<div class="menu-sep" role="separator"></div>
+		<div class="menu-title">Columns</div>
 		{#each COLUMNS.filter((c) => c.hideable) as col (col.key)}
-			<button
-				class="ctx-item cols-item"
-				role="menuitemcheckbox"
-				aria-checked={!prefs.hidden.includes(col.key)}
-				onclick={() => toggleColumn(col.key)}
-			>
-				<span class="cols-check" aria-hidden="true">
-					{prefs.hidden.includes(col.key) ? '' : '✓'}
-				</span>
-				{col.menuLabel}
-			</button>
+			{@render option('menuitemcheckbox', !prefs.hidden.includes(col.key), col.menuLabel, () => toggleColumn(col.key))}
 		{/each}
 		{#if prefs.hidden.length > 0}
-			<div class="ctx-sep" role="separator"></div>
-			<button class="ctx-item cols-item" role="menuitem" onclick={showAllColumns}>
-				Show all
-			</button>
+			<div class="menu-sep" role="separator"></div>
+			<button class="menu-item" role="menuitem" onclick={showAllColumns}><span class="check"></span>Show all</button>
 		{/if}
-		<div class="ctx-sep" role="separator"></div>
-		<div class="cols-title">Group by</div>
-		<button
-			class="ctx-item cols-item"
-			role="menuitemradio"
-			aria-checked={grouping.groupBy === 'none'}
-			onclick={() => (grouping = { ...grouping, groupBy: 'none' })}
-		>
-			<span class="cols-check" aria-hidden="true">{grouping.groupBy === 'none' ? '✓' : ''}</span>
-			None
-		</button>
-		<button
-			class="ctx-item cols-item"
-			role="menuitemradio"
-			aria-checked={grouping.groupBy === 'location'}
-			onclick={() => (grouping = { ...grouping, groupBy: 'location' })}
-		>
-			<span class="cols-check" aria-hidden="true">{grouping.groupBy === 'location' ? '✓' : ''}</span>
-			Location
-		</button>
 	</div>
 {/if}
 
-<Modal
-	open={bulkMoveOpen}
-	title="Move torrents to external HDD"
-	onclose={() => (bulkMoveOpen = false)}
->
-	<p class="confirm-message">
-		Move <strong>{bulkMoveIds.length}</strong> torrent(s) ({fmtBytes(sumSize(bulkMoveIds))}) to the
-		same destination?
-	</p>
-	<label class="field">
-		<span>Destination path (as Transmission on your Mac sees it)</span>
-		<input type="text" placeholder="/Volumes/YourHDD/…" bind:value={bulkMoveLocation} />
-	</label>
-	<label class="check-row">
-		<input type="checkbox" bind:checked={bulkMoveData} />
-		<span>Move data from the current location (uncheck only to re-locate in place)</span>
-	</label>
-	{#if store.config?.moveDestination}
-		<p class="hint">Default from MOVE_DESTINATION: <code>{store.config.moveDestination}</code></p>
+{#if dialog}
+	{@const close = () => (dialog = null)}
+	{#if dialog.kind === 'clean'}
+		<CleanDialog ids={dialog.ids} onclose={close} />
+	{:else if dialog.kind === 'remove'}
+		<RemoveDialog ids={dialog.ids} onclose={close} ondone={clearSelection} />
+	{:else}
+		<MoveDialog ids={dialog.ids} relocate={dialog.kind === 'relocate'} onclose={close} />
 	{/if}
-	{#snippet footer()}
-		<button class="btn" onclick={() => (bulkMoveOpen = false)} disabled={bulkMoveBusy}>Cancel</button>
-		<button
-			class="btn primary"
-			onclick={() => void confirmBulkMove()}
-			disabled={bulkMoveBusy || !bulkMoveLocation.trim()}
-		>
-			{bulkMoveBusy ? 'Moving…' : 'Move torrents'}
-		</button>
-	{/snippet}
-</Modal>
-
-{#if bulkRemoveOpen}
-	<Modal open title="Remove torrents" onclose={() => (bulkRemoveOpen = false)}>
-		<p class="confirm-message">
-			Remove <strong>{bulkRemoveIds.length}</strong> torrent(s) ({fmtBytes(bulkRemoveTotal)}) from
-			the list?
-		</p>
-		<label class="check-row">
-			<input type="checkbox" bind:checked={bulkRemoveDeleteData} />
-			<span>
-				Also delete downloaded data — <em>cannot be undone</em>
-			</span>
-		</label>
-		{#snippet footer()}
-			<button class="btn" onclick={() => (bulkRemoveOpen = false)} disabled={bulkRemoveBusy}>Cancel</button>
-			<button class="btn danger" onclick={() => void confirmBulkRemove()} disabled={bulkRemoveBusy}>
-				{bulkRemoveBusy ? 'Removing…' : bulkRemoveDeleteData ? 'Remove + delete data' : 'Remove from list'}
-			</button>
-		{/snippet}
-	</Modal>
 {/if}
+
+<style>
+	.offline {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		padding: 8px var(--gutter);
+		background: color-mix(in oklab, var(--red) 14%, var(--sheet));
+	}
+
+	.offline span {
+		flex: 1;
+	}
+
+	.list {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+	}
+
+	/* ---------- brief + filters ---------- */
+
+	.tools {
+		flex: none;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 12px 28px;
+		padding: 14px var(--gutter) 12px;
+	}
+
+	.brief {
+		flex: 1 1 440px;
+		display: flex;
+		align-items: center;
+		gap: 24px;
+		min-height: 42px;
+	}
+
+	h1 {
+		font-size: 17px;
+		font-weight: 600;
+		letter-spacing: -0.01em;
+		line-height: 1.3;
+	}
+
+	.brief p {
+		margin-top: 1px;
+		color: var(--ink-2);
+		text-wrap: pretty;
+	}
+
+	.brief .btn {
+		flex: none;
+	}
+
+	.filters {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+	}
+
+	.search {
+		position: relative;
+		color: var(--ink-2);
+	}
+
+	.search :global(svg) {
+		position: absolute;
+		left: 8px;
+		top: 50%;
+		translate: 0 -50%;
+		pointer-events: none;
+	}
+
+	.search input {
+		width: 190px;
+		padding-left: 29px;
+		color: var(--ink);
+	}
+
+	select.place {
+		width: 158px;
+	}
+
+	select.set {
+		border-color: var(--blue);
+		color: var(--blue);
+	}
+
+	/* ---------- table ---------- */
+
+	.scroller {
+		flex: 1;
+		min-height: 0;
+		overflow: auto;
+		overscroll-behavior: contain;
+		border-top: 1px solid var(--line);
+	}
+
+	.stale tbody {
+		opacity: 0.6;
+	}
+
+	table {
+		width: 100%;
+		table-layout: fixed;
+		/* sticky cells lose collapsed borders while scrolling */
+		border-collapse: separate;
+		border-spacing: 0;
+	}
+
+	th {
+		--h: 31px;
+		position: sticky;
+		top: 0;
+		z-index: 2;
+		height: var(--h);
+		padding: 0 10px;
+		border-bottom: 1px solid var(--line);
+		background: var(--sheet);
+		color: var(--ink-2);
+		font-size: 12px;
+		font-weight: 500;
+		text-align: left;
+		white-space: nowrap;
+	}
+
+	th.num {
+		text-align: right;
+	}
+
+	th:first-child,
+	td:first-child {
+		padding-left: var(--gutter);
+	}
+
+	th:last-child,
+	td:last-child {
+		padding-right: calc(var(--gutter) - 6px);
+	}
+
+	.sort {
+		position: relative;
+		height: 100%;
+		padding: 0;
+		border: 0;
+		background: none;
+		color: inherit;
+		font-weight: inherit;
+		cursor: pointer;
+	}
+
+	.sort:hover {
+		color: var(--ink);
+	}
+
+	/* hangs outside the label, so activating a sort never shifts the column */
+	.arrow {
+		position: absolute;
+		left: calc(100% + 3px);
+		top: 50%;
+		translate: 0 -50%;
+		opacity: 0;
+	}
+
+	.num .arrow {
+		left: auto;
+		right: calc(100% + 3px);
+	}
+
+	.arrow.on {
+		color: var(--blue);
+		opacity: 1;
+	}
+
+	td {
+		height: 34px;
+		padding: 0 10px;
+		border-bottom: 1px solid var(--line);
+		white-space: nowrap;
+	}
+
+	tbody tr {
+		background: var(--sheet);
+	}
+
+	tbody tr:not(.group):hover {
+		background: var(--raise);
+	}
+
+	/* the row's menu stays in reach when the table scrolls sideways */
+	th:last-child,
+	tr:not(.group) td:last-child {
+		position: sticky;
+		right: 0;
+		background: inherit;
+	}
+
+	th:last-child {
+		z-index: 3;
+		background: var(--sheet);
+	}
+
+	tbody tr.selected,
+	tbody tr.selected:hover {
+		background: var(--select);
+	}
+
+	tr.selected td {
+		border-bottom-color: color-mix(in oklab, var(--blue) 18%, var(--select));
+	}
+
+	tr:has(.t-name:focus-visible) {
+		background: var(--select);
+	}
+
+	.cell-name {
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.t-name {
+		color: var(--ink);
+		font-weight: 500;
+	}
+
+	.where {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		min-width: 0;
+	}
+
+	.standing {
+		flex: 0 1 auto;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.broken :global(svg) {
+		display: inline-block;
+		margin-right: 4px;
+		color: var(--red);
+		vertical-align: -2px;
+	}
+
+	.tracker {
+		display: flex;
+		align-items: center;
+		gap: 5px;
+		min-width: 0;
+		flex: 0 9 auto;
+		color: var(--red);
+	}
+
+	.tracker span {
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.cell-actions {
+		text-align: right;
+	}
+
+	.quiet {
+		opacity: 0;
+	}
+
+	tr:hover .quiet,
+	tr:focus-within .quiet,
+	tr.selected .quiet {
+		opacity: 1;
+	}
+
+	/* sections dock right under the pinned header */
+	.group td {
+		position: sticky;
+		top: 31px;
+		z-index: 1;
+		padding: 0;
+		background: var(--raise);
+	}
+
+	.group button {
+		display: flex;
+		align-items: center;
+		gap: 7px;
+		width: 100%;
+		height: 34px;
+		padding: 0 var(--gutter);
+		border: 0;
+		background: none;
+		text-align: left;
+		cursor: pointer;
+	}
+
+	.group button:focus-visible {
+		outline-offset: -2px;
+	}
+
+	.group-path {
+		overflow: hidden;
+		font-weight: 600;
+		text-overflow: ellipsis;
+	}
+
+	.col-resize {
+		position: absolute;
+		top: 0;
+		right: -6px;
+		z-index: 5;
+		width: 13px;
+		height: 100%;
+		cursor: col-resize;
+		touch-action: none;
+	}
+
+	.col-resize::after {
+		content: '';
+		position: absolute;
+		inset: 8px 6px;
+		width: 1px;
+		background: var(--edge);
+	}
+
+	.col-resize:hover::after,
+	.col-resize:focus-visible::after,
+	.col-resize.active::after {
+		inset: 0 5px;
+		width: 2px;
+		background: var(--blue);
+	}
+
+	:global(body.col-resizing) {
+		cursor: col-resize;
+		user-select: none;
+	}
+
+	/* ---------- loading ---------- */
+
+	.ghost {
+		width: 260px;
+		height: 20px;
+		border-radius: 6px;
+		background: var(--raise);
+	}
+
+	.skeleton {
+		border-top: 1px solid var(--line);
+	}
+
+	.skeleton span {
+		display: flex;
+		align-items: center;
+		height: 34px;
+		padding: 0 var(--gutter);
+		border-bottom: 1px solid var(--line);
+	}
+
+	.skeleton span::before {
+		content: '';
+		width: var(--w);
+		height: 10px;
+		border-radius: 5px;
+		background: var(--raise);
+	}
+
+	/* ---------- selection bar ---------- */
+
+	.sel-bar {
+		display: flex;
+		align-items: center;
+		gap: 10px 20px;
+		padding: 9px calc(var(--gutter) - 6px) 9px var(--gutter);
+	}
+
+	.sel-count {
+		font-weight: 600;
+		white-space: nowrap;
+	}
+
+	.sel-actions {
+		flex: 1;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+	}
+
+	.sel-sep {
+		width: 10px;
+	}
+
+	.check {
+		display: grid;
+		place-items: center;
+		width: 16px;
+	}
+
+	/* ---------- narrow: a row becomes two lines, the header goes away ---------- */
+
+	@media (max-width: 720px) {
+		.tools {
+			gap: 10px;
+			padding-block: 12px 10px;
+		}
+
+		.brief {
+			flex-basis: 100%;
+			gap: 12px;
+		}
+
+		.brief > div {
+			flex: 1;
+		}
+
+		.filters {
+			flex: 1;
+		}
+
+		.search {
+			flex: 1 1 100%;
+		}
+
+		.search input {
+			width: 100%;
+		}
+
+		.filters select {
+			flex: 1 1 0;
+			width: auto;
+			min-width: 0;
+		}
+
+		table {
+			display: block;
+			min-width: 0 !important;
+		}
+
+		thead,
+		colgroup {
+			display: none;
+		}
+
+		tbody {
+			display: block;
+		}
+
+		tbody tr:not(.group) {
+			display: grid;
+			grid-template-columns: 1fr auto auto;
+			align-items: center;
+			gap: 0 10px;
+			padding: 9px 8px 9px var(--gutter);
+			border-bottom: 1px solid var(--line);
+		}
+
+		tbody tr:not(.group) td {
+			display: none;
+			height: auto;
+			padding: 0;
+			border: 0;
+		}
+
+		tbody tr:not(.group) td.cell-name {
+			display: block;
+			grid-column: 1;
+		}
+
+		tbody tr:not(.group) td.cell-size {
+			display: block;
+			grid-column: 2;
+			color: var(--ink-2);
+		}
+
+		tbody tr:not(.group) td.cell-actions {
+			position: static;
+			display: block;
+			grid-column: 3;
+			grid-row: 1 / span 2;
+		}
+
+		tbody tr:not(.group) td.cell-progress {
+			display: block;
+			grid-column: 1 / span 2;
+			grid-row: 2;
+			min-width: 0;
+			padding-top: 4px;
+		}
+
+		.quiet {
+			display: none;
+		}
+
+		.group,
+		.group td {
+			display: block;
+		}
+
+		.group td {
+			top: 0;
+		}
+
+		.sel-bar {
+			flex-wrap: wrap;
+		}
+
+		.sel-count {
+			flex: 1;
+		}
+
+		.sel-actions {
+			order: 1;
+			flex-basis: 100%;
+		}
+	}
+
+	@media (hover: none) {
+		.quiet {
+			opacity: 1;
+		}
+	}
+</style>

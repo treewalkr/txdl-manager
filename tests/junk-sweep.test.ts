@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { clearJunkCache, invalidateJunk, sweepJunk } from '../src/lib/server/junk-sweep';
 import { setLocationEnabled } from '../src/lib/server/locations';
-import { matchesFilter } from '../src/lib/status';
 import type { Torrent } from '../src/lib/types';
 
 // Point the env-dependent config at a temp "container" mount.
@@ -161,15 +160,5 @@ describe('sweepJunk', () => {
 		detailState = detailState.filter((t) => t.id !== 1);
 		expect(await sweepJunk(listTorrents, detailsOf)).toEqual([]);
 		expect(detailFetches).toBe(1); // nothing left to scan
-	});
-});
-
-describe('matchesFilter junk', () => {
-	it('matches exactly the swept ids', () => {
-		const t = makeTorrent(9);
-		expect(matchesFilter(t, 'junk', [], new Set([9]))).toBe(true);
-		expect(matchesFilter(t, 'junk', [], new Set())).toBe(false);
-		expect(matchesFilter(t, 'junk', [])).toBe(false); // no sweep data yet
-		expect(matchesFilter(t, 'all', [], new Set([9]))).toBe(true);
 	});
 });

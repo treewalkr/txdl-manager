@@ -1,96 +1,140 @@
 <script lang="ts">
+	import Icon from '$lib/components/Icon.svelte';
+
+	// Native <dialog>: focus trap, inert page and top layer come with it.
+	// Render it only while open.
 	let {
-		open = false,
-		title = '',
+		title,
 		onclose,
+		busy = false,
 		children,
 		footer
 	}: {
-		open?: boolean;
-		title?: string;
-		onclose?: () => void;
+		title: string;
+		onclose: () => void;
+		/** Blocks dismissal while a request is in flight. */
+		busy?: boolean;
 		children?: import('svelte').Snippet;
 		footer?: import('svelte').Snippet;
 	} = $props();
 
-	let dialog: HTMLElement | undefined = $state();
+	let dialog: HTMLDialogElement | undefined = $state();
 
-	const FOCUSABLE = [
-		'button:not(:disabled)',
-		'[href]',
-		'input:not(:disabled)',
-		'select:not(:disabled)',
-		'textarea:not(:disabled)',
-		'[tabindex]:not([tabindex="-1"])'
-	].join(', ');
-
-	// focus enters the dialog with the keyboard trap below; leaves back where it came from
 	$effect(() => {
-		if (!open) return;
-		const restore = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-		const t = setTimeout(() => dialog?.focus(), 0);
-		return () => {
-			clearTimeout(t);
-			restore?.focus();
-		};
+		dialog?.showModal();
 	});
 
-	function onWindowKeydown(e: KeyboardEvent) {
-		if (!open || !dialog) return;
-		if (e.key === 'Escape') {
-			// keep Escape from also clearing the row selection behind the dialog
-			e.stopImmediatePropagation();
-			onclose?.();
-			return;
-		}
-		if (e.key !== 'Tab') return;
-		const items = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-			(el) => el.offsetParent !== null
-		);
-		if (items.length === 0) return;
-		const first = items[0];
-		const last = items[items.length - 1];
-		const active = document.activeElement;
-		if (e.shiftKey && (active === first || active === dialog)) {
-			e.preventDefault();
-			last.focus();
-		} else if (!e.shiftKey && (active === last || active === dialog)) {
-			e.preventDefault();
-			first.focus();
-		}
+	function dismiss() {
+		if (!busy) onclose();
 	}
 </script>
 
-<svelte:window onkeydown={onWindowKeydown} />
-
-{#if open}
-	<div
-		class="modal-backdrop"
-		role="presentation"
-		onclick={(e) => {
-			if (e.target === e.currentTarget) onclose?.();
-		}}
-	>
-		<div
-			class="modal"
-			role="dialog"
-			aria-modal="true"
-			aria-label={title}
-			tabindex="-1"
-			bind:this={dialog}
-		>
-			<header class="modal-head">
-				<h3>{title}</h3>
-				<button class="icon-btn" aria-label="Close" onclick={() => onclose?.()}>✕</button>
-			</header>
-			<div class="modal-body">
-				{@render children?.()}
-			</div>
-			{#if footer}
-				<footer class="modal-foot">
-					{@render footer()}
-				</footer>
-			{/if}
+<!-- keys stay inside: the pages behind listen on window for Esc, ⌘A, arrows -->
+<dialog
+	class="modal"
+	aria-label={title}
+	bind:this={dialog}
+	oncancel={(e) => {
+		e.preventDefault();
+		dismiss();
+	}}
+	onkeydown={(e) => e.stopPropagation()}
+	onmousedown={(e) => {
+		if (e.target === e.currentTarget) dismiss();
+	}}
+>
+	<div class="pane">
+		<header>
+			<h2>{title}</h2>
+			<button class="icon-btn" aria-label="Close" onclick={dismiss} disabled={busy}>
+				<Icon name="close" />
+			</button>
+		</header>
+		<div class="body">
+			{@render children?.()}
 		</div>
+		{#if footer}
+			<footer>
+				{@render footer()}
+			</footer>
+		{/if}
 	</div>
-{/if}
+</dialog>
+
+<style>
+	.modal {
+		width: min(540px, calc(100vw - 32px));
+		max-width: none;
+		max-height: min(720px, calc(100dvh - 48px));
+		margin: 11vh auto auto;
+		padding: 0;
+		border: 0;
+		border-radius: 14px;
+		background: var(--float);
+		color: var(--ink);
+		box-shadow:
+			0 0 0 0.5px light-dark(rgb(20 26 50 / 0.16), rgb(255 255 255 / 0.16)),
+			0 24px 70px rgb(10 14 36 / 0.36);
+		transition:
+			opacity 0.16s,
+			translate 0.2s var(--ease);
+	}
+
+	@starting-style {
+		.modal {
+			opacity: 0;
+			translate: 0 -8px;
+		}
+	}
+
+	.modal::backdrop {
+		background: light-dark(rgb(16 24 66 / 0.34), rgb(4 6 16 / 0.6));
+	}
+
+	.modal:focus-visible {
+		outline: none;
+	}
+
+	.pane {
+		display: flex;
+		flex-direction: column;
+		max-height: inherit;
+	}
+
+	header {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: 12px;
+		padding: 16px 14px 0 20px;
+	}
+
+	h2 {
+		padding-top: 3px;
+		font-size: 16px;
+		font-weight: 600;
+		line-height: 1.35;
+		text-wrap: balance;
+		overflow-wrap: anywhere;
+	}
+
+	.body {
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
+		display: grid;
+		align-content: start;
+		gap: 14px;
+		padding: 10px 20px 18px;
+		line-height: 1.5;
+	}
+
+	footer {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		gap: 8px;
+		padding: 12px 20px 16px;
+		border-top: 1px solid var(--line);
+	}
+</style>

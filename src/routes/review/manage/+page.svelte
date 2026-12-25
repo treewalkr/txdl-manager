@@ -1,17 +1,18 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import Icon from '$lib/components/Icon.svelte';
 	import Modal from '$lib/components/Modal.svelte';
-	import { fmtBytes } from '$lib/format';
+	import { fmtBytes, plural } from '$lib/format';
 	import { readReviewPrefs, reviewKey, writeReviewPrefs } from '$lib/review';
 	import { store } from '$lib/stores/torrents.svelte';
 	import type { ReviewClearResult, ReviewItem } from '$lib/types';
 
 	/* Every reviewable media file with its current decision:
-	 * undecided (wanted), kept (wanted + kept mask), removed (deselected,
+	 * undecided (wanted), kept (wanted + kept mask), rejected (deselected,
 	 * still on disk), deleted (deselected + deleted from disk — Transmission
 	 * keeps listing it until the torrent goes away). */
 
-	type RowState = 'undecided' | 'kept' | 'removed' | 'deleted';
+	type RowState = 'undecided' | 'kept' | 'rejected' | 'deleted';
 
 	interface Row {
 		item: ReviewItem;
@@ -19,16 +20,16 @@
 	}
 
 	const STATE_LABEL: Record<RowState, string> = {
-		undecided: 'UNDECIDED',
-		kept: 'KEPT',
-		removed: 'REMOVED',
-		deleted: 'DELETED'
+		undecided: 'Undecided',
+		kept: 'Kept',
+		rejected: 'Rejected',
+		deleted: 'Deleted'
 	};
 
 	let loading = $state(true);
 	let loadError = $state('');
 	let rows = $state<Row[]>([]);
-	let filter = $state<'all' | 'undecided' | 'kept' | 'removed'>('all');
+	let filter = $state<'all' | 'undecided' | 'kept' | 'rejected'>('all');
 	let search = $state('');
 	/** key of the row with an action in flight — disables just that row */
 	let busyKey = $state<string | null>(null);
@@ -60,7 +61,7 @@
 			for (const item of rejected) {
 				const k = reviewKey(item);
 				seen.add(k);
-				next.push({ item, state: cleared.has(k) ? 'deleted' : 'removed' });
+				next.push({ item, state: cleared.has(k) ? 'deleted' : 'rejected' });
 			}
 			rows = next;
 
@@ -88,14 +89,14 @@
 		all: rows.length,
 		undecided: rows.filter((r) => r.state === 'undecided').length,
 		kept: rows.filter((r) => r.state === 'kept').length,
-		removed: rows.filter((r) => r.state === 'removed' || r.state === 'deleted').length
+		rejected: rows.filter((r) => r.state === 'rejected' || r.state === 'deleted').length
 	});
 
 	const visible = $derived(
 		rows.filter((r) => {
 			if (filter === 'undecided' && r.state !== 'undecided') return false;
 			if (filter === 'kept' && r.state !== 'kept') return false;
-			if (filter === 'removed' && r.state !== 'removed' && r.state !== 'deleted') return false;
+			if (filter === 'rejected' && r.state !== 'rejected' && r.state !== 'deleted') return false;
 			const q = search.trim().toLowerCase();
 			if (q && !r.item.name.toLowerCase().includes(q) && !r.item.torrentName.toLowerCase().includes(q)) {
 				return false;
@@ -104,8 +105,8 @@
 		})
 	);
 
-	const removedBytes = $derived(
-		rows.filter((r) => r.state === 'removed').reduce((s, r) => s + r.item.length, 0)
+	const rejectedBytes = $derived(
+		rows.filter((r) => r.state === 'rejected').reduce((s, r) => s + r.item.length, 0)
 	);
 
 	/* ---------- row actions ---------- */
@@ -158,12 +159,12 @@
 		});
 	}
 
-	function remove(row: Row) {
+	function reject(row: Row) {
 		const k = reviewKey(row.item);
 		void run(k, async () => {
 			if (!(await setWanted(row.item, false))) return;
 			void store.refreshJunk();
-			patch(k, 'removed');
+			patch(k, 'rejected');
 		});
 	}
 
@@ -206,12 +207,15 @@
 		});
 	}
 
-	/* ---------- clear all rejected ---------- */
+	/** Deleting is permanent, so a single row asks first as well. */
+	let deleteTarget = $state<Row | null>(null);
+
+	/* ---------- delete all rejected ---------- */
 
 	let clearOpen = $state(false);
 	let clearing = $state(false);
 
-	const clearable = $derived(rows.filter((r) => r.state === 'removed'));
+	const clearable = $derived(rows.filter((r) => r.state === 'rejected'));
 
 	function locationAllowed(dir: string): boolean {
 		return store.locations.some((loc) => {
@@ -236,12 +240,12 @@
 			const json = (await res.json()) as ReviewClearResult & { error?: string };
 			if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
 			if (json.failed.length === 0 && json.skipped.length === 0) {
-				store.setFlash(`Cleared ${json.deleted} file(s), freed ${fmtBytes(json.freed)}`);
+				store.setFlash(`Deleted ${plural(json.deleted, 'file')}, freed ${fmtBytes(json.freed)}`);
 				for (const r of clearable) cleared.add(reviewKey(r.item));
 				savePrefs();
 			} else {
 				store.setFlash(
-					`Cleared ${json.deleted}, freed ${fmtBytes(json.freed)} — ${json.failed.length + json.skipped.length} not deleted`,
+					`Deleted ${json.deleted}, freed ${fmtBytes(json.freed)}. ${json.failed.length + json.skipped.length} not deleted.`,
 					'error'
 				);
 			}
@@ -261,141 +265,284 @@
 		const p = `${item.torrentName}/`;
 		return item.name.startsWith(p) ? item.name.slice(p.length) : item.name;
 	}
+
+	const FILTERS = [
+		{ key: 'all', label: 'All' },
+		{ key: 'undecided', label: 'Undecided' },
+		{ key: 'kept', label: 'Kept' },
+		{ key: 'rejected', label: 'Rejected' }
+	] as const;
 </script>
 
-<section class="page">
-	<header class="review-head">
-		<a class="back" href="/review">← Review deck</a>
-		<h2>DECISIONS</h2>
-		<span class="dim">{counts.all} media file(s)</span>
-		<div class="review-head-right">
-			<button class="btn sm" onclick={() => void load()}>Refresh</button>
-			<button class="btn danger sm" onclick={() => (clearOpen = true)} disabled={clearable.length === 0}>
-				Clear {clearable.length} rejected…
-			</button>
-		</div>
-	</header>
+<svelte:head><title>Review decisions, txdl</title></svelte:head>
 
-	<div class="toolbar">
-		<div class="chips" role="group" aria-label="Filter by decision">
-			<button class="chip" class:active={filter === 'all'} onclick={() => (filter = 'all')}>
-				All<span class="chip-count">{counts.all}</span>
-			</button>
-			<button class="chip" class:active={filter === 'undecided'} onclick={() => (filter = 'undecided')}>
-				Undecided<span class="chip-count">{counts.undecided}</span>
-			</button>
-			<button class="chip" class:active={filter === 'kept'} onclick={() => (filter = 'kept')}>
-				Kept<span class="chip-count">{counts.kept}</span>
-			</button>
-			<button class="chip" class:active={filter === 'removed'} onclick={() => (filter = 'removed')}>
-				Removed<span class="chip-count">{counts.removed}</span>
-			</button>
+<div class="band head on-band">
+	<div>
+		<a class="back" href="/review"><Icon name="chevronLeft" size={14} />Review media</a>
+		<h1>Decisions</h1>
+	</div>
+	<div class="filters">
+		<div class="tabs" role="group" aria-label="Filter by decision">
+			{#each FILTERS as f (f.key)}
+				<button aria-pressed={filter === f.key} onclick={() => (filter = f.key)}>
+					{f.label} <span>{counts[f.key]}</span>
+				</button>
+			{/each}
 		</div>
-		<div class="toolbar-right">
-			<input class="search" type="search" placeholder="Filter by file or torrent…" bind:value={search} />
-		</div>
+	</div>
+</div>
+
+<div class="sheet">
+	<div class="tools">
+		<input type="search" placeholder="Search files or torrents" aria-label="Search files or torrents" bind:value={search} />
+		<button class="btn" onclick={() => void load()}>Refresh</button>
+		{#if clearable.length > 0}
+			<span class="dim">{plural(clearable.length, 'rejected file')}, about {fmtBytes(rejectedBytes)}, still on disk.</span>
+			<button class="btn go" onclick={() => (clearOpen = true)}>Delete…</button>
+		{/if}
 	</div>
 
 	{#if loading}
-		<div class="empty-state">
-			<h3>Loading…</h3>
-			<p>Collecting decisions across all torrents.</p>
-		</div>
+		<p class="dim" role="status">Loading decisions…</p>
 	{:else if loadError}
-		<div class="empty-state">
-			<h3>Cannot load decisions</h3>
-			<p class="err">{loadError}</p>
-			<button class="btn" onclick={() => void load()}>Retry</button>
+		<div class="empty">
+			<h2>Can’t load the decisions</h2>
+			<p>{loadError}</p>
+			<button class="btn" onclick={() => void load()}>Try again</button>
 		</div>
 	{:else if visible.length === 0}
-		<div class="empty-state">
-			<h3>{rows.length === 0 ? 'No media files' : 'Nothing matches'}</h3>
+		<div class="empty">
+			<h2>{rows.length === 0 ? 'No media files' : 'Nothing matches'}</h2>
 			<p>
 				{rows.length === 0
-					? 'No fully-downloaded videos or images in any torrent.'
-					: 'Adjust the filter chips or the search.'}
+					? 'Videos and images show up here once they have fully downloaded.'
+					: 'Try another decision or a shorter search.'}
 			</p>
 		</div>
 	{:else}
-		<div class="table-wrap tall">
-			<table class="files-table manage-table">
+		<div class="wrap">
+			<table class="data-table">
 				<thead>
 					<tr>
-						<th scope="col">State</th>
-						<th scope="col">File</th>
-						<th class="num" scope="col">Size</th>
-						<th class="num" scope="col">Actions</th>
+						<th class="col-state">Decision</th>
+						<th>File</th>
+						<th class="num col-size">Size</th>
+						<th class="num col-act"><span class="visually-hidden">Change</span></th>
 					</tr>
 				</thead>
 				<tbody>
 					{#each visible as row (reviewKey(row.item))}
-						{@const key = reviewKey(row.item)}
-						{@const busy = busyKey === key}
-						<tr class:rm-deleted={row.state === 'deleted'}>
-							<td><span class="dec-badge dec-{row.state}">{STATE_LABEL[row.state]}</span></td>
-							<td>
+						{@const busy = busyKey === reviewKey(row.item)}
+						<tr>
+							<td><span class="state {row.state}">{STATE_LABEL[row.state]}</span></td>
+							<td class="file">
 								{#if row.state !== 'deleted'}
-									<a
-										class="file-play"
-										href={`/torrent/${row.item.torrentId}/play?file=${row.item.index}`}
-										title="Open in player"
-										aria-label="Play {displayName(row.item)}"
-									>
-										▶
-									</a>
+									<a href={`/torrent/${row.item.torrentId}/play?file=${row.item.index}`} title={row.item.name}>{displayName(row.item)}</a>
+								{:else}
+									<s title={row.item.name}>{displayName(row.item)}</s>
 								{/if}
-								<span class="file-path" title={row.item.name}>{displayName(row.item)}</span>
-								<span class="dim"> · {row.item.torrentName}</span>
+								<span class="dim">{row.item.torrentName}</span>
 							</td>
 							<td class="num">{fmtBytes(row.item.length)}</td>
-							<td class="num manage-actions">
-								{#if row.state === 'undecided'}
-									<button class="btn sm" onclick={() => keep(row)} disabled={busy}>Keep</button>
-									<button class="btn sm danger" onclick={() => remove(row)} disabled={busy}>Remove</button>
-								{:else if row.state === 'kept'}
-									<button class="btn sm" onclick={() => unkeep(row)} disabled={busy}>Unkeep</button>
-								{:else if row.state === 'removed'}
-									<button class="btn sm" onclick={() => restore(row)} disabled={busy}>Restore</button>
-									<button class="btn sm danger" onclick={() => deleteOne(row)} disabled={busy}>Delete</button>
-								{:else}
-									<button
-										class="btn sm"
-										onclick={() => restore(row)}
-										disabled={busy}
-										title="Re-select the file so Transmission downloads it again"
-									>
-										Restore
-									</button>
-								{/if}
+							<td class="num">
+								<span class="change">
+									{#if row.state === 'undecided'}
+										<button class="btn small" onclick={() => keep(row)} disabled={busy}>Keep</button>
+										<button class="btn small danger" onclick={() => reject(row)} disabled={busy}>Reject</button>
+									{:else if row.state === 'kept'}
+										<button class="btn small" onclick={() => unkeep(row)} disabled={busy} title="Put it back in the review deck">Undo keep</button>
+									{:else if row.state === 'rejected'}
+										<button class="btn small" onclick={() => restore(row)} disabled={busy}>Restore</button>
+										<button class="btn small danger" onclick={() => (deleteTarget = row)} disabled={busy}>Delete…</button>
+									{:else}
+										<button class="btn small" onclick={() => restore(row)} disabled={busy} title="Transmission downloads the file again">Download again</button>
+									{/if}
+								</span>
 							</td>
 						</tr>
 					{/each}
 				</tbody>
 			</table>
 		</div>
-		<p class="hint">
-			Removed = deselected in Transmission, still on disk (~{fmtBytes(removedBytes)}). Delete frees
-			the space; Restore re-selects the file. Kept is a local decision — unkeep returns the file
-			to the deck.
-		</p>
 	{/if}
-</section>
+</div>
 
-<Modal open={clearOpen} title="Clear rejected media" onclose={() => (clearOpen = false)}>
-	<p class="confirm-message">
-		Permanently delete <strong>{clearable.length}</strong> rejected media file(s)
-		(~{fmtBytes(removedBytes)}) from disk? This cannot be undone.
-	</p>
-	{#if blockedClearable.length > 0}
-		<p class="warn">
-			{blockedClearable.length} file(s) sit in locations not enabled for cleanup — they cannot be
-			deleted until the location is enabled on the torrent's page.
-		</p>
-	{/if}
-	{#snippet footer()}
-		<button class="btn" onclick={() => (clearOpen = false)} disabled={clearing}>Cancel</button>
-		<button class="btn danger" onclick={() => void doClear()} disabled={clearing}>
-			{clearing ? 'Clearing…' : `Clear ${clearable.length} file(s)`}
-		</button>
-	{/snippet}
-</Modal>
+{#if clearOpen}
+	<Modal title={`Delete ${plural(clearable.length, 'rejected file')}?`} onclose={() => (clearOpen = false)} busy={clearing}>
+		<p>This frees about {fmtBytes(rejectedBytes)} and can’t be undone.</p>
+		{#if blockedClearable.length > 0}
+			<p class="note">
+				{plural(blockedClearable.length, 'file')} will stay: cleanup is off for {blockedClearable.length === 1 ? 'its' : 'their'}
+				folder. Turn it on from the torrent’s page.
+			</p>
+		{/if}
+		{#snippet footer()}
+			<button class="btn" onclick={() => (clearOpen = false)} disabled={clearing}>Cancel</button>
+			<button class="btn destroy" onclick={() => void doClear()} disabled={clearing}>
+				{clearing ? 'Deleting…' : `Delete ${plural(clearable.length, 'file')}`}
+			</button>
+		{/snippet}
+	</Modal>
+{/if}
+
+{#if deleteTarget}
+	{@const row = deleteTarget}
+	<Modal title={`Delete ${displayName(row.item)}?`} onclose={() => (deleteTarget = null)}>
+		<p>This frees about {fmtBytes(row.item.length)} and can’t be undone.</p>
+		{#snippet footer()}
+			<button class="btn" onclick={() => (deleteTarget = null)}>Cancel</button>
+			<button
+				class="btn destroy"
+				onclick={() => {
+					deleteTarget = null;
+					deleteOne(row);
+				}}
+			>
+				Delete file
+			</button>
+		{/snippet}
+	</Modal>
+{/if}
+
+<style>
+	.head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: flex-end;
+		justify-content: space-between;
+		gap: 12px 24px;
+		padding: 4px var(--gutter) 14px;
+	}
+
+	.back {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		margin-left: -3px;
+		color: var(--band-dim);
+	}
+
+	.back:hover {
+		color: var(--band-ink);
+	}
+
+	h1 {
+		margin-top: 4px;
+		font-size: 21px;
+		font-weight: 600;
+		letter-spacing: -0.015em;
+		line-height: 1.3;
+	}
+
+	.tabs {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 2px;
+	}
+
+	.tabs button {
+		min-height: 30px;
+		padding: 0 12px;
+		border: 0;
+		border-radius: 8px;
+		background: none;
+		color: var(--band-dim);
+		font-weight: 500;
+		cursor: pointer;
+	}
+
+	.tabs button:hover {
+		background: var(--band-raise);
+		color: var(--band-ink);
+	}
+
+	.tabs button[aria-pressed='true'] {
+		background: var(--sheet);
+		color: var(--ink);
+	}
+
+	.tabs span {
+		margin-left: 2px;
+		font-weight: 400;
+	}
+
+	.tools {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 10px;
+		margin-bottom: 14px;
+	}
+
+	.tools input {
+		width: min(260px, 100%);
+	}
+
+	.tools .dim {
+		margin-left: auto;
+	}
+
+	/* cell padding hangs in the gutter, so text lines up with the title */
+	.wrap {
+		margin-inline: -10px;
+		overflow-x: auto;
+	}
+
+	.data-table {
+		min-width: 640px;
+		table-layout: fixed;
+	}
+
+	.col-state {
+		width: 104px;
+	}
+
+	.col-size {
+		width: 90px;
+	}
+
+	.col-act {
+		width: 190px;
+	}
+
+	.state {
+		font-weight: 500;
+	}
+
+	.state.undecided,
+	.state.deleted {
+		color: var(--ink-2);
+	}
+
+	.state.kept {
+		color: var(--blue);
+	}
+
+	.state.rejected {
+		color: light-dark(oklch(0.5 0.11 75), var(--yellow));
+	}
+
+	.file {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.file a {
+		color: var(--ink);
+		font-weight: 500;
+	}
+
+	.file .dim {
+		margin-left: 10px;
+	}
+
+	s {
+		color: var(--ink-2);
+	}
+
+	.change {
+		display: inline-flex;
+		gap: 6px;
+	}
+</style>

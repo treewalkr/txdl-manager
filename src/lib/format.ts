@@ -10,10 +10,6 @@ export function fmtSpeed(n: number): string {
 	return n > 0 ? `${fmtBytes(n)}/s` : '—';
 }
 
-export function fmtPercent(p: number): string {
-	return `${(p * 100).toFixed(1)}%`;
-}
-
 export function fmtRatio(r: number): string {
 	return r >= 0 ? r.toFixed(2) : '—';
 }
@@ -43,4 +39,28 @@ export function fmtHours(seconds: number): string {
 
 export function fmtDate(epochSeconds: number): string {
 	return epochSeconds > 0 ? new Date(epochSeconds * 1000).toLocaleString() : '—';
+}
+
+/** Wall-clock moment `seconds` from now: "18:40", "tomorrow 02:10", "Sat 02:10". */
+export function fmtClockIn(seconds: number, now = Date.now()): string {
+	const at = new Date(now + seconds * 1000);
+	const time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+	const midnight = new Date(now);
+	midnight.setHours(24, 0, 0, 0);
+	const daysAhead = Math.ceil((at.getTime() - midnight.getTime() + 1) / 86_400_000);
+	if (daysAhead <= 0) return time;
+	if (daysAhead === 1) return `tomorrow ${time}`;
+	return `${at.toLocaleDateString([], { weekday: 'short' })} ${time}`;
+}
+
+/** Day-level date for facts where the minute is noise. */
+export function fmtDay(epochSeconds: number): string {
+	return epochSeconds > 0
+		? new Date(epochSeconds * 1000).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })
+		: '—';
+}
+
+/** "1 torrent" / "12 torrents". */
+export function plural(n: number, one: string, many = `${one}s`): string {
+	return `${n.toLocaleString()} ${n === 1 ? one : many}`;
 }

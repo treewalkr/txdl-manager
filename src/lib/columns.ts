@@ -14,9 +14,9 @@ export type ColumnSortKey = 'name' | 'progress' | 'size' | 'ratio' | 'seed';
 
 export interface ColumnDef {
 	key: ColumnKey;
-	/** Header text; the rate columns keep their compact ↓/↑ glyphs. */
+	/** Header text. */
 	label: string;
-	/** Friendlier wording for the column picker ("Down speed" vs "↓"). */
+	/** Fuller wording for the column picker ("Down speed" vs "Down"). */
 	menuLabel: string;
 	/** Extra classes for the <th> ('num' right-aligns). */
 	headerClass: 'num' | null;
@@ -30,10 +30,10 @@ export interface ColumnDef {
 
 export const NAME_WIDTH_MIN = 200;
 export const NAME_WIDTH_MAX = 800;
-export const DEFAULT_NAME_WIDTH = 340;
+export const DEFAULT_NAME_WIDTH = 380;
 
-/** The trailing pause/remove column is not user-configurable. */
-export const ACTIONS_WIDTH = 92;
+/** The trailing play/pause/more column is not user-configurable. */
+export const ACTIONS_WIDTH = 108;
 
 export const COLUMNS: ColumnDef[] = [
 	{
@@ -46,21 +46,21 @@ export const COLUMNS: ColumnDef[] = [
 		sortKey: 'name'
 	},
 	{
-		key: 'status',
-		label: 'Status',
-		menuLabel: 'Status',
-		headerClass: null,
-		width: 100,
-		hideable: true
-	},
-	{
 		key: 'progress',
 		label: 'Progress',
 		menuLabel: 'Progress',
 		headerClass: null,
-		width: 190,
+		width: 300,
 		hideable: true,
 		sortKey: 'progress'
+	},
+	{
+		key: 'status',
+		label: 'Status',
+		menuLabel: 'Status',
+		headerClass: null,
+		width: 110,
+		hideable: true
 	},
 	{
 		key: 'size',
@@ -73,7 +73,7 @@ export const COLUMNS: ColumnDef[] = [
 	},
 	{
 		key: 'rateDown',
-		label: '↓',
+		label: 'Down',
 		menuLabel: 'Down speed',
 		headerClass: 'num',
 		width: 92,
@@ -81,7 +81,7 @@ export const COLUMNS: ColumnDef[] = [
 	},
 	{
 		key: 'rateUp',
-		label: '↑',
+		label: 'Up',
 		menuLabel: 'Up speed',
 		headerClass: 'num',
 		width: 92,
@@ -92,7 +92,7 @@ export const COLUMNS: ColumnDef[] = [
 		label: 'Ratio',
 		menuLabel: 'Ratio',
 		headerClass: 'num',
-		width: 72,
+		width: 76,
 		hideable: true,
 		sortKey: 'ratio'
 	},
@@ -101,7 +101,7 @@ export const COLUMNS: ColumnDef[] = [
 		label: 'Seeded',
 		menuLabel: 'Seed time',
 		headerClass: 'num',
-		width: 84,
+		width: 92,
 		hideable: true,
 		sortKey: 'seed'
 	}

@@ -1,5 +1,4 @@
 import type { Torrent } from './types';
-import { hrInfo, hrRuleHint } from './hr';
 
 // Transmission status enum
 export const TR_STATUS = {
@@ -19,8 +18,14 @@ export interface StatusInfo {
 	label: string;
 }
 
+/** Transmission's tr_stat_errtype: 1/2 come from the tracker and leave the
+ *  torrent running; 3 is local (missing files, disk trouble) and stops it. */
+export function hasLocalError(t: Pick<Torrent, 'error'>): boolean {
+	return t.error === 3;
+}
+
 export function statusInfo(t: Torrent): StatusInfo {
-	if (t.error !== 0) return { key: 'paused', label: 'Error' };
+	if (hasLocalError(t)) return { key: 'paused', label: 'Error' };
 	switch (t.status) {
 		case TR_STATUS.STOPPED:
 			return { key: 'paused', label: 'Paused' };
@@ -40,42 +45,22 @@ export function statusInfo(t: Torrent): StatusInfo {
 	}
 }
 
-/** Coarse group used by the list filter chips (a torrent can match several). */
-export type FilterKey = 'all' | 'hr' | 'junk' | 'downloading' | 'seeding' | 'paused' | 'complete';
+/** What Transmission is doing with a torrent; where it stands on the pipeline
+ *  is `pipeline.ts`'s business. */
+export type FilterKey = 'all' | 'downloading' | 'seeding' | 'paused' | 'complete';
 
-export function matchesFilter(
-	t: Torrent,
-	filter: FilterKey,
-	/** Torrent ids manually removed from the HR group. */
-	hrExcluded: number[] = [],
-	/** Torrent ids with reclaimable junk bytes (server junk sweep). */
-	junkIds?: ReadonlySet<number>
-): boolean {
+export function matchesFilter(t: Torrent, filter: FilterKey): boolean {
+	const { key } = statusInfo(t);
 	switch (filter) {
 		case 'all':
 			return true;
-		case 'hr':
-			return hrInfo(t, hrExcluded.includes(t.id)).inGroup;
-		case 'junk':
-			return junkIds?.has(t.id) ?? false;
 		case 'downloading':
-			return statusInfo(t).key === 'downloading' || statusInfo(t).key === 'queued';
+			return key === 'downloading' || key === 'queued';
 		case 'seeding':
-			return statusInfo(t).key === 'seeding';
+			return key === 'seeding';
 		case 'paused':
-			return statusInfo(t).key === 'paused';
+			return key === 'paused';
 		case 'complete':
 			return t.percentDone >= 1;
 	}
-}
-
-// "Archive-ready": download complete and the HR seed obligation is satisfied —
-// seeded long enough for the size tier, or manually excluded — i.e. a candidate
-// for clean → move-to-HDD → remove. HR graduation is the readiness signal.
-export function isArchiveReady(t: Torrent, hrExcluded: boolean): boolean {
-	return t.percentDone >= 1 && !hrInfo(t, hrExcluded).inGroup;
-}
-
-export function archiveReadyHint(): string {
-	return `Complete and HR seed requirement met (or manually excluded) — ready to clean, move to HDD, and remove. ${hrRuleHint()}`;
 }

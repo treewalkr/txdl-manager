@@ -1,9 +1,18 @@
-import type { ClientConfig, CleanupDeleteResult, SessionInfo, Torrent } from '$lib/types';
+import { pipelineOf, type Pipeline } from '$lib/pipeline';
+import type {
+	ClientConfig,
+	CleanupDeleteResult,
+	CleanupFailure,
+	SessionInfo,
+	Torrent
+} from '$lib/types';
 
 const POLL_MS = 2000;
 
 class TorrentStore {
-	torrents = $state<Torrent[]>([]);
+	// raw: every poll replaces these wholesale, so deep proxies over ~1000
+	// torrents would only cost time
+	torrents = $state.raw<Torrent[]>([]);
 	session = $state<SessionInfo | null>(null);
 	config = $state<ClientConfig | null>(null);
 	/** Torrent ids manually removed from the HR group. */
@@ -11,20 +20,38 @@ class TorrentStore {
 	/** Download locations enabled for junk cleanup (persisted server-side). */
 	locations = $state<string[]>([]);
 	/** Real on-disk junk bytes per torrent (server sweep; absent id = none). */
-	junk = $state<Record<number, { bytes: number; count: number }>>({});
-	detail = $state<Torrent | null>(null);
+	junk = $state.raw<Record<number, { bytes: number; count: number }>>({});
+	detail = $state.raw<Torrent | null>(null);
 	connected = $state(false);
 	error = $state<string | null>(null);
 	lastUpdated = $state(0);
 	flash = $state<{ message: string; tone: 'ok' | 'error' } | null>(null);
 
+	/** Where every torrent stands on the pipeline, recomputed once per poll. */
+	pipelines = $derived.by(() => {
+		const excluded = new Set(this.hrExcluded);
+		const destination = this.config?.moveDestination ?? '';
+		const m = new Map<number, Pipeline>();
+		for (const t of this.torrents) {
+			m.set(
+				t.id,
+				pipelineOf(t, {
+					hrExcluded: excluded.has(t.id),
+					junkBytes: this.junk[t.id]?.bytes ?? 0,
+					destination
+				})
+			);
+		}
+		return m;
+	});
+
 	#timer: ReturnType<typeof setInterval> | null = null;
 	#inFlight = false;
 	#junkInFlight = false;
 	#detailId: number | null = null;
+	// the interval already idles while hidden; coming back catches up at once
 	#onVisibility = () => {
-		if (document.hidden) this.stopPolling();
-		else this.startPolling();
+		if (!document.hidden) void this.refresh();
 	};
 
 	refresh = async () => {
@@ -156,7 +183,36 @@ class TorrentStore {
 		}
 	};
 
-	cleanup = async (id: number, mode: 'scan' | 'delete'): Promise<CleanupDeleteResult | null> => {
+	/** Read-only junk scan, for one torrent; the caller shows the result. */
+	scan = async (id: number): Promise<CleanupDeleteResult | { error: string }> =>
+		this.#cleanupRequest(id, 'scan');
+
+	/** Delete junk from several torrents, one after another. Each request goes
+	 *  through the same server guards as a single cleanup. */
+	cleanupMany = async (
+		ids: number[],
+		onProgress: (done: number) => void
+	): Promise<{ deleted: number; freed: number; failed: CleanupFailure[] }> => {
+		const total = { deleted: 0, freed: 0, failed: [] as CleanupFailure[] };
+		for (const [i, id] of ids.entries()) {
+			const r = await this.#cleanupRequest(id, 'delete');
+			if ('error' in r) {
+				total.failed.push({ name: this.byId(id)?.name ?? `Torrent ${id}`, error: r.error });
+			} else {
+				total.deleted += r.deleted;
+				total.freed += r.freed;
+				total.failed.push(...r.failed);
+			}
+			onProgress(i + 1);
+		}
+		await Promise.all([this.refresh(), this.refreshJunk()]);
+		return total;
+	};
+
+	#cleanupRequest = async (
+		id: number,
+		mode: 'scan' | 'delete'
+	): Promise<CleanupDeleteResult | { error: string }> => {
 		try {
 			const res = await fetch(`/api/torrents/${id}/cleanup`, {
 				method: 'POST',
@@ -165,14 +221,9 @@ class TorrentStore {
 			});
 			const json = await res.json();
 			if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
-			if (mode === 'delete') {
-				await this.refresh();
-				void this.refreshJunk();
-			}
 			return json;
 		} catch (e) {
-			this.setFlash(e instanceof Error ? e.message : String(e), 'error');
-			return null;
+			return { error: e instanceof Error ? e.message : String(e) };
 		}
 	};
 

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import Icon from '$lib/components/Icon.svelte';
 	import { fmtBytes } from '$lib/format';
 	import { untrack } from 'svelte';
 
@@ -31,9 +32,9 @@
 	let switchNote = $state('');
 
 	const MODE_LABEL: Record<string, string> = {
-		direct: 'DIRECT',
-		remux: 'REMUX',
-		transcode: 'TRANSCODE'
+		direct: 'Plays as is',
+		remux: 'Repackaged live',
+		transcode: 'Converted live'
 	};
 
 	/* ---------- the torrent's playable files ---------- */
@@ -50,8 +51,8 @@
 		let i = trackPos;
 		for (;;) {
 			i += delta;
-			if (i < 0) return note('FIRST TRACK');
-			if (i >= tracks.length) return note('LAST TRACK');
+			if (i < 0) return note('This is the first file');
+			if (i >= tracks.length) return note('This is the last file');
 			if (tracks[i].complete) {
 				void goto(`/torrent/${data.torrent.id}/play?file=${tracks[i].index}`, { noScroll: true });
 				return;
@@ -205,19 +206,6 @@
 		}
 	}
 
-	function onVolumePointer(e: PointerEvent) {
-		const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-		setVolume((e.clientX - rect.left) / rect.width);
-	}
-
-	function onVolumeKey(e: KeyboardEvent) {
-		if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-			e.preventDefault();
-			e.stopPropagation();
-			setVolume(volume + (e.key === 'ArrowUp' ? 0.1 : -0.1));
-		}
-	}
-
 	async function toggleFullscreen() {
 		if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
 		else await stageEl?.requestFullscreen?.().catch(() => {});
@@ -364,7 +352,7 @@
 			const saved = readResume(key);
 			const startAt = saved > 30 && (dur === 0 || saved < dur - 60) ? saved : 0;
 			if (startAt > 0) {
-				resumedNote = `resumed at ${fmtClock(startAt)}`;
+				resumedNote = `Resumed at ${fmtClock(startAt)}`;
 				if (piped) {
 					offsetBase = startAt;
 					pos = startAt;
@@ -392,37 +380,35 @@
 	onfullscreenchange={() => (fullscreen = Boolean(document.fullscreenElement))}
 />
 
-<section class="player-page">
+<svelte:head><title>{data.fileName ? `${data.fileName}, txdl` : 'txdl'}</title></svelte:head>
+
+<section class="player">
 	{#if data.problem || !data.torrent}
-		<header class="player-head">
-			<a class="back" href={data.torrent ? `/torrent/${data.torrent.id}` : '/'}>← Back</a>
+		<header>
+			<a class="back" href={data.torrent ? `/torrent/${data.torrent.id}` : '/'}><Icon name="chevronLeft" />Back</a>
 		</header>
-		<div class="player-problem">
-			<h3>Cannot play</h3>
+		<div class="empty">
+			<h2>Can’t play this file</h2>
 			<p>{data.problem?.message}</p>
 			{#if data.problem?.hint}
-				<p class="dim">{data.problem.hint}</p>
+				<p>{data.problem.hint}</p>
 			{/if}
 		</div>
 	{:else}
-		<header class="player-head">
+		<header>
 			<a class="back" href={`/torrent/${data.torrent.id}`} title={data.torrent.name}>
-				← {data.torrent.name}
+				<Icon name="chevronLeft" /><span>{data.torrent.name}</span>
 			</a>
-			<div class="player-meta">
-				<span class="player-file">{data.fileName}</span>
-				<span class="dim">
-					{fmtBytes(data.sizeBytes)} · {data.torrent.downloadDir}
-				</span>
-			</div>
+			<strong title={data.fileName}>{data.fileName}</strong>
+			<span class="dim">{fmtBytes(data.sizeBytes)}</span>
 			{#if data.mode}
-				<span class="badge st-{data.mode}">{MODE_LABEL[data.mode]}</span>
+				<span class="dim mode">{MODE_LABEL[data.mode]}</span>
 			{/if}
 		</header>
 
-		<div class="player-stage" bind:this={stageEl}>
+		<div class="stage" bind:this={stageEl}>
 			{#if isImage}
-				<img {src} alt={data.fileName} draggable="false" onerror={() => (loadError = 'The image could not be loaded.')} />
+				<img {src} alt={data.fileName} draggable="false" onerror={() => (loadError = 'This image could not be loaded.')} />
 			{:else}
 				<!-- svelte-ignore a11y_media_has_caption -->
 				<video
@@ -430,6 +416,7 @@
 					{src}
 					preload="metadata"
 					playsinline
+					onclick={togglePlay}
 					onloadedmetadata={onLoadedMetadata}
 					oncanplay={onCanPlay}
 					ontimeupdate={onTimeUpdate}
@@ -438,26 +425,23 @@
 					onplay={() => (playing = true)}
 					onpause={() => (playing = false)}
 					onended={onEnded}
-					onerror={() => (loadError = 'The browser could not play this stream.')}
+					onerror={() => (loadError = 'The browser could not play this file.')}
 				></video>
 			{/if}
 
 			{#if listOpen && tracks.length > 0}
-				<div class="player-tracks">
-					<div class="player-tracks-head">Tracks ({tracks.length})</div>
+				<div class="tracks">
+					<h2>{tracks.length} files</h2>
 					<ul>
-						{#each tracks as t, i (t.index)}
+						{#each tracks as t (t.index)}
 							<li>
 								<button
-									class="track-row"
-									class:current={t.index === data.index}
-									class:incomplete={!t.complete}
+									aria-current={t.index === data.index}
 									disabled={!t.complete}
 									title={!t.complete ? 'Still downloading' : t.name}
 									onclick={() => openTrack(t.index, t.complete)}
 								>
-									<span class="track-idx">{t.index === data.index ? '▸' : String(i + 1).padStart(2, '0')}</span>
-									<span class="track-name">{t.name}</span>
+									{t.name}
 								</button>
 							</li>
 						{/each}
@@ -465,39 +449,36 @@
 				</div>
 			{/if}
 
-			{#if buffering}
-				<div class="player-overlay">BUFFERING</div>
-			{:else if loadError}
-				<div class="player-overlay err">{loadError}</div>
+			{#if loadError}
+				<p class="message bad" role="alert">{loadError}</p>
+			{:else if buffering}
+				<p class="message" role="status">Loading…</p>
 			{:else if switchNote}
-				<div class="player-overlay">{switchNote}</div>
-			{:else if !playing && !isImage}
-				<button class="player-bigplay" onclick={togglePlay} aria-label="Play">▶</button>
+				<p class="message" role="status">{switchNote}</p>
+			{:else if resumedNote}
+				<p class="message" role="status">{resumedNote}</p>
+			{/if}
+			{#if !playing && !isImage && !buffering && !loadError}
+				<button class="big-play" onclick={togglePlay} aria-label="Play"><Icon name="play" size={30} /></button>
 			{/if}
 		</div>
 
-		<footer class="player-transport">
-			{#if isImage}
-				{#if switchable}
-					<button class="player-btn" onclick={() => switchTrack(-1)} title="Previous file (↑)" aria-label="Previous file">▲</button>
-				{/if}
-				{#if hasPlaylist}
-					<span class="track-counter">FILE {trackPos + 1}/{tracks.length}</span>
-				{/if}
-				{#if switchable}
-					<button class="player-btn" onclick={() => switchTrack(1)} title="Next file (↓)" aria-label="Next file">▼</button>
-				{/if}
-				<span class="transport-spacer"></span>
-			{:else}
-				{#if switchable}
-					<button class="player-btn" onclick={() => switchTrack(-1)} title="Previous file (↑)" aria-label="Previous file">▲</button>
-				{/if}
-				<button class="player-btn" onclick={togglePlay} aria-label={playing ? 'Pause' : 'Play'}>
-					{playing ? '❚❚' : '▶'}
+		<footer>
+			{#if switchable}
+				<button class="icon-btn" onclick={() => switchTrack(-1)} title="Previous file (↑)" aria-label="Previous file"><Icon name="previous" /></button>
+			{/if}
+			{#if !isImage}
+				<button class="icon-btn" onclick={togglePlay} title={playing ? 'Pause (Space)' : 'Play (Space)'} aria-label={playing ? 'Pause' : 'Play'}>
+					<Icon name={playing ? 'pause' : 'play'} size={18} />
 				</button>
-				{#if switchable}
-					<button class="player-btn" onclick={() => switchTrack(1)} title="Next file (↓)" aria-label="Next file">▼</button>
-				{/if}
+			{/if}
+			{#if switchable}
+				<button class="icon-btn" onclick={() => switchTrack(1)} title="Next file (↓)" aria-label="Next file"><Icon name="skip" /></button>
+			{/if}
+			{#if isImage}
+				<span class="spacer"></span>
+			{:else}
+				<span class="clock">{fmtClock(scrub ?? pos)}</span>
 				<div
 					class="timeline"
 					role="slider"
@@ -505,54 +486,257 @@
 					aria-valuemin={0}
 					aria-valuemax={Math.max(Math.round(dur), 0)}
 					aria-valuenow={Math.round(scrub ?? pos)}
+					aria-valuetext="{fmtClock(scrub ?? pos)} of {fmtClock(dur)}"
 					tabindex="0"
+					style="--at: {dur > 0 ? Math.min(((scrub ?? pos) / dur) * 100, 100) : 0}%"
 					onpointerdown={onScrubDown}
 					onpointermove={onScrubMove}
 					onpointerup={onScrubUp}
 					onpointercancel={onScrubUp}
 					onkeydown={onScrubKey}
-				>
-					<div class="timeline-fill" style="width: {dur > 0 ? Math.min(((scrub ?? pos) / dur) * 100, 100) : 0}%"></div>
-				</div>
-				<span class="player-clock num">{fmtClock(scrub ?? pos)} / {fmtClock(dur)}</span>
-				<button class="player-btn" onclick={toggleMute} aria-label={muted || volume === 0 ? 'Unmute' : 'Mute'}>
-					{muted || volume === 0 ? '×' : '♪'}
+				></div>
+				<span class="clock">{fmtClock(dur)}</span>
+				<button class="icon-btn" onclick={toggleMute} title={muted || volume === 0 ? 'Unmute (M)' : 'Mute (M)'} aria-label={muted || volume === 0 ? 'Unmute' : 'Mute'}>
+					<Icon name={muted || volume === 0 ? 'mute' : 'volume'} />
 				</button>
-				<div
-					class="vol-meter"
-					role="slider"
+				<input
+					class="volume"
+					type="range"
+					min="0"
+					max="1"
+					step="0.05"
 					aria-label="Volume"
-					aria-valuemin={0}
-					aria-valuemax={100}
-					aria-valuenow={Math.round((muted ? 0 : volume) * 100)}
-					tabindex="0"
-					onpointerdown={onVolumePointer}
-					onkeydown={onVolumeKey}
-				>
-					<span class="blocks-chars">
-						{'█'.repeat(Math.round((muted ? 0 : volume) * 8)) + '░'.repeat(8 - Math.round((muted ? 0 : volume) * 8))}
-					</span>
-				</div>
-				{#if hasPlaylist}
-					<span class="track-counter">TRACK {trackPos + 1}/{tracks.length}</span>
-				{/if}
+					value={muted ? 0 : volume}
+					oninput={(e) => setVolume(e.currentTarget.valueAsNumber)}
+					onpointerup={(e) => e.currentTarget.blur()}
+				/>
 			{/if}
 			{#if hasPlaylist}
-				<button
-					class="player-btn"
-					onclick={() => (listOpen = !listOpen)}
-					aria-pressed={listOpen}
-					title="Track list (T)"
-				>
-					≡
+				<button class="files-btn" onclick={() => (listOpen = !listOpen)} aria-pressed={listOpen} title="File list (T)">
+					<Icon name="list" />{trackPos + 1} of {tracks.length}
 				</button>
 			{/if}
-			{#if resumedNote}
-				<span class="player-note dim">{resumedNote}</span>
-			{/if}
-			<button class="player-btn" onclick={toggleFullscreen} aria-label="Fullscreen">
-				{fullscreen ? '⤡' : '⛶'}
+			<button class="icon-btn" onclick={toggleFullscreen} title="Fullscreen (F)" aria-label="Fullscreen">
+				<Icon name={fullscreen ? 'shrink' : 'expand'} />
 			</button>
 		</footer>
 	{/if}
 </section>
+
+<style>
+	/* watching happens in the dark, whichever theme the app uses */
+	.player {
+		color-scheme: dark;
+		position: fixed;
+		inset: 0;
+		z-index: 40;
+		display: flex;
+		flex-direction: column;
+		background: var(--sheet);
+		color: var(--ink);
+	}
+
+	header,
+	footer {
+		flex: none;
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		min-height: 50px;
+		padding: 0 var(--gutter);
+	}
+
+	.back {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		min-width: 0;
+		max-width: 32vw;
+		margin-left: -4px;
+		color: var(--ink-2);
+	}
+
+	.back:hover {
+		color: var(--ink);
+	}
+
+	.back span,
+	header strong {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	header strong {
+		font-weight: 600;
+	}
+
+	header .dim {
+		flex: none;
+	}
+
+	.mode {
+		margin-left: auto;
+	}
+
+	.stage {
+		flex: 1;
+		min-height: 0;
+		position: relative;
+		display: grid;
+		place-items: center;
+		background: #000;
+	}
+
+	.stage video,
+	.stage img {
+		position: absolute;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+		user-select: none;
+	}
+
+	.stage img {
+		object-fit: scale-down;
+	}
+
+	.message {
+		position: absolute;
+		bottom: 18px;
+		padding: 6px 13px;
+		border-radius: 8px;
+		background: rgb(0 0 0 / 0.72);
+	}
+
+	.big-play {
+		position: absolute;
+		display: grid;
+		place-items: center;
+		width: 78px;
+		height: 78px;
+		padding: 0 0 0 4px;
+		border: 0;
+		border-radius: 50%;
+		background: #fff;
+		color: oklch(0.225 0.03 266);
+		cursor: pointer;
+	}
+
+	.big-play:hover {
+		background: oklch(0.92 0.025 264);
+	}
+
+	.tracks {
+		position: absolute;
+		inset: 14px 14px 14px auto;
+		z-index: 1;
+		display: flex;
+		flex-direction: column;
+		width: min(360px, calc(100vw - 28px));
+		border-radius: 12px;
+		background: var(--float);
+	}
+
+	.tracks h2 {
+		padding: 12px 16px 6px;
+		font-size: 14px;
+		font-weight: 600;
+	}
+
+	.tracks ul {
+		flex: 1;
+		margin: 0;
+		padding: 0 8px 8px;
+		overflow-y: auto;
+		list-style: none;
+	}
+
+	.tracks button {
+		width: 100%;
+		min-height: 30px;
+		padding: 0 8px;
+		overflow: hidden;
+		border: 0;
+		border-radius: 6px;
+		background: none;
+		text-align: left;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		cursor: pointer;
+	}
+
+	.tracks button:hover:not(:disabled) {
+		background: var(--raise);
+	}
+
+	.tracks button[aria-current='true'] {
+		background: var(--blue);
+		color: var(--blue-ink);
+	}
+
+	.tracks button:disabled {
+		color: var(--ink-2);
+		cursor: default;
+	}
+
+	.spacer {
+		flex: 1;
+	}
+
+	.clock {
+		min-width: 44px;
+		color: var(--ink-2);
+		text-align: center;
+	}
+
+	.timeline {
+		flex: 1;
+		min-width: 90px;
+		height: 26px;
+		border-radius: 4px;
+		background: linear-gradient(90deg, var(--ink) var(--at), var(--rail) 0) center / 100% 5px no-repeat;
+		cursor: pointer;
+		touch-action: none;
+	}
+
+	.timeline:hover {
+		background-size: 100% 9px;
+	}
+
+	.volume {
+		width: 84px;
+		accent-color: var(--ink);
+	}
+
+	.files-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		min-height: 28px;
+		padding: 0 9px;
+		border: 0;
+		border-radius: 6px;
+		background: none;
+		color: var(--ink-2);
+		white-space: nowrap;
+		cursor: pointer;
+	}
+
+	.files-btn:hover,
+	.files-btn[aria-pressed='true'] {
+		background: var(--raise);
+		color: var(--ink);
+	}
+
+	@media (max-width: 720px) {
+		header .dim,
+		.volume {
+			display: none;
+		}
+
+		footer {
+			gap: 6px;
+		}
+	}
+</style>

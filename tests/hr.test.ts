@@ -1,47 +1,9 @@
 import { describe, expect, it } from 'bun:test';
 import { hrInfo, requiredSeedSeconds } from '../src/lib/hr';
-import { matchesFilter } from '../src/lib/status';
-import type { Torrent } from '../src/lib/types';
 
 const MiB = 1024 * 1024;
 const GiB = 1024 * MiB;
 const HOUR = 3600;
-
-function makeTorrent(overrides: Partial<Torrent> = {}): Torrent {
-	return {
-		id: 1,
-		name: 'T',
-		hashString: 'h',
-		status: 0,
-		error: 0,
-		errorString: '',
-		percentDone: 1,
-		metadataPercentComplete: 1,
-		rateDownload: 0,
-		rateUpload: 0,
-		eta: -1,
-		sizeWhenDone: 0,
-		leftUntilDone: 0,
-		totalSize: 0,
-		uploadedEver: 0,
-		uploadRatio: 1,
-		secondsSeeding: 0,
-		secondsDownloading: 0,
-		isStalled: false,
-		downloadDir: '/x',
-		labels: [],
-		seedRatioMode: 0,
-		seedRatioLimit: 2,
-		dateAdded: 0,
-		dateDone: 0,
-		activityDate: 0,
-		peersConnected: 0,
-		peersSendingToUs: 0,
-		peersGettingFromUs: 0,
-		queuePosition: 0,
-		...overrides
-	};
-}
 
 describe('requiredSeedSeconds', () => {
 	it('buckets by size with inclusive upper bounds', () => {
@@ -104,37 +66,5 @@ describe('hrInfo', () => {
 		const info = hrInfo({ sizeWhenDone: 0, secondsSeeding: 0 }, false);
 		expect(info.required).toBe(12 * HOUR);
 		expect(info.inGroup).toBe(true);
-	});
-});
-
-describe("matchesFilter 'hr'", () => {
-	it('matches owing torrents, including ones still downloading', () => {
-		const t = makeTorrent({
-			id: 9,
-			status: 4,
-			percentDone: 0.62,
-			sizeWhenDone: 620 * MiB,
-			secondsSeeding: 0
-		});
-		expect(matchesFilter(t, 'hr')).toBe(true);
-	});
-
-	it('does not match a torrent removed from the group', () => {
-		const t = makeTorrent({ id: 9, sizeWhenDone: 620 * MiB, secondsSeeding: 0 });
-		expect(matchesFilter(t, 'hr', [9])).toBe(false);
-		expect(matchesFilter(t, 'hr', [8])).toBe(true);
-	});
-
-	it('does not match a torrent whose requirement is met', () => {
-		const t = makeTorrent({ id: 9, sizeWhenDone: 620 * MiB, secondsSeeding: 12 * HOUR });
-		expect(matchesFilter(t, 'hr')).toBe(false);
-		expect(matchesFilter(t, 'hr', [9])).toBe(false);
-	});
-
-	it('leaves the other filters working', () => {
-		const t = makeTorrent({ id: 9, sizeWhenDone: 620 * MiB, secondsSeeding: 0 });
-		expect(matchesFilter(t, 'all')).toBe(true);
-		expect(matchesFilter(t, 'complete')).toBe(true);
-		expect(matchesFilter(t, 'paused')).toBe(true);
 	});
 });
