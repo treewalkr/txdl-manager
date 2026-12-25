@@ -20,6 +20,12 @@ const PORT = Number(process.env.MOCK_PORT ?? 9092);
 const HOST = process.env.MOCK_HOST ?? '127.0.0.1';
 const SESSION_ID = `mock-session-${crypto.randomBytes(8).toString('hex')}`;
 const DOWNLOAD_DIR = process.env.MOCK_DOWNLOAD_DIR ?? '/mock-downloads';
+// matches MOVE_DESTINATION in `bun run dev:mock`
+const ARCHIVE_DIR = process.env.MOCK_ARCHIVE_DIR ?? '/mock-archive';
+// extra synthetic torrents, to try the list at a real library's size
+const EXTRA = Number(process.env.MOCK_EXTRA ?? 0);
+const NO_DATA =
+	'No data found! Ensure your drives are connected or use "Set Location". To re-download, remove the torrent and re-add it.';
 const MiB = 1024 * 1024;
 const GiB = 1024 * MiB;
 
@@ -176,8 +182,70 @@ let torrents = [
 		dateAdded: now() - 86400,
 		files: [{ name: 'random.mixtape.2026.flac', length: 620 * MiB, bytesCompleted: Math.round(620 * MiB * 0.62) }],
 		fileStats: [{ bytesCompleted: Math.round(620 * MiB * 0.62), wanted: true, priority: 0 }]
-	})
+	}),
+	// owes seed time but is stopped, so its clock stands still
+	single(5, 'field-recordings-vol-3.zip', 6 * GiB, { status: 0, secondsSeeding: 3600 * 31, uploadRatio: 0.8 }),
+	// seed time done, nothing to clean: ready to move
+	single(6, 'debian-13.2.0-amd64-DVD-1.iso', 4 * GiB, { secondsSeeding: 86400 * 6, uploadRatio: 2.4 }),
+	// tracker trouble, data fine
+	single(7, 'open-maps-europe-2026.tar', 11 * GiB, {
+		secondsSeeding: 86400 * 5,
+		uploadRatio: 1.1,
+		error: 2,
+		errorString: 'Unregistered torrent'
+	}),
+	// already in the archive: ready to remove
+	single(8, 'conference-talks-2025.tar', 18 * GiB, {
+		status: 0,
+		secondsSeeding: 86400 * 20,
+		uploadRatio: 3.1,
+		downloadDir: `${ARCHIVE_DIR}/talks`
+	}),
+	// files gone (unplugged drive, moved by hand)
+	single(9, 'public-domain-films-1920s', 22 * GiB, {
+		status: 0,
+		error: 3,
+		errorString: NO_DATA,
+		secondsSeeding: 86400 * 9,
+		uploadRatio: 1.9,
+		downloadDir: `${ARCHIVE_DIR}/films`
+	}),
+	...Array.from({ length: EXTRA }, (_, i) => synthetic(100 + i))
 ];
+
+function single(id, name, length, overrides) {
+	return makeTorrent({
+		id,
+		name,
+		hashString: id.toString(16).padStart(32, '0'),
+		status: 6,
+		percentDone: 1,
+		sizeWhenDone: length,
+		totalSize: length,
+		uploadedEver: Math.round(length * (overrides.uploadRatio ?? 1)),
+		dateAdded: now() - 86400 * 21,
+		dateDone: now() - 86400 * 20,
+		files: [{ name, length, bytesCompleted: length }],
+		fileStats: [{ bytesCompleted: length, wanted: true, priority: 0 }],
+		...overrides
+	});
+}
+
+/** Deterministic filler, weighted like a long-lived library. */
+function synthetic(id) {
+	const topics = ['harbour-survey', 'jazz-broadcasts', 'open-course-physics', 'aerial-photos', 'folk-archive', 'chess-lectures'];
+	const name = `${topics[id % topics.length]}-${1990 + (id % 37)}-part-${id}`;
+	const size = [0.4, 1.7, 3.9, 8.2, 0.9][id % 5] * GiB;
+	const dirs = [DOWNLOAD_DIR, `${DOWNLOAD_DIR}/audio`, `${DOWNLOAD_DIR}/lectures`];
+	const base = { downloadDir: dirs[id % 3], uploadRatio: (id % 41) / 10, dateAdded: now() - 86400 * (id % 200) };
+	const kind = id % 20;
+	if (kind < 11)
+		return single(id, name, size, { ...base, status: 0, error: 3, errorString: NO_DATA, secondsSeeding: 86400 * 8, downloadDir: kind < 7 ? `${ARCHIVE_DIR}/films` : base.downloadDir });
+	if (kind < 13)
+		return single(id, name, size, { ...base, status: 0, percentDone: (id % 9) / 10, secondsSeeding: 0, dateDone: 0 });
+	if (kind === 13) return single(id, name, size, { ...base, secondsSeeding: 3600 * (id % 11) });
+	return single(id, name, size, { ...base, status: id % 4 ? 6 : 0, secondsSeeding: 86400 * (3 + (id % 30)) });
+}
 
 function syncFiles(t) {
 	for (let i = 0; i < t.files.length; i++) {

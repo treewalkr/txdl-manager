@@ -6,7 +6,7 @@
 	"type": "module",
 	"scripts": {
 		"dev": "vite dev",
-		"dev:mock": "bun scripts/mock-transmission.mjs & TRANSMISSION_RPC_URL=http://127.0.0.1:9092/transmission/rpc HOST_DOWNLOAD_DIR=/mock-downloads DATA_ROOT=./dev-fixtures vite dev",
+		"dev:mock": "bun scripts/mock-transmission.mjs & TRANSMISSION_RPC_URL=http://127.0.0.1:9092/transmission/rpc HOST_DOWNLOAD_ROOTS= HOST_DOWNLOAD_DIR=/mock-downloads DATA_ROOT=./dev-fixtures MOVE_DESTINATION=/mock-archive HR_STATE_FILE=.data/mock/hr-state.json LOCATIONS_STATE_FILE=.data/mock/locations.json vite dev",
 		"build": "vite build",
 		"preview": "vite preview",
 		"test": "bun test",
