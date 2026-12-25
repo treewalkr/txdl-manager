@@ -2,6 +2,7 @@
 	import Icon from '$lib/components/Icon.svelte';
 	import PipelineNav from '$lib/components/PipelineNav.svelte';
 	import Track from '$lib/components/Track.svelte';
+	import ConnectionNotice from '$lib/components/ConnectionNotice.svelte';
 	import CleanDialog from '$lib/components/CleanDialog.svelte';
 	import MoveDialog from '$lib/components/MoveDialog.svelte';
 	import RemoveDialog from '$lib/components/RemoveDialog.svelte';
@@ -800,29 +801,12 @@
 </div>
 
 {#if loaded && !store.connected}
-	<div class="offline" role="alert">
-		<Icon name="warning" />
-		<span>
-			Can’t reach Transmission. This is the list as of
-			{new Date(store.lastUpdated).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })};
-			txdl keeps retrying.
-		</span>
-		<button class="btn small" onclick={() => void store.refresh()}>Retry now</button>
-	</div>
+	<ConnectionNotice />
 {/if}
 
 <section class="list">
 	{#if !loaded && store.error}
-		<div class="empty">
-			<h2>Can’t reach Transmission</h2>
-			<p>{store.error}</p>
-			<p>
-				Check that Transmission is open and remote access is on. If txdl runs in Docker,
-				<code>rpc-bind-address</code> must also allow connections from
-				<code>host.docker.internal</code>.
-			</p>
-			<button class="btn" onclick={() => void store.refresh()}>Retry now</button>
-		</div>
+		<ConnectionNotice full />
 	{:else}
 		<div class="tools">
 			<div class="brief">
@@ -1123,18 +1107,6 @@
 {/if}
 
 <style>
-	.offline {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		padding: 8px var(--gutter);
-		background: color-mix(in oklab, var(--red) 14%, var(--sheet));
-	}
-
-	.offline span {
-		flex: 1;
-	}
-
 	.list {
 		flex: 1;
 		min-height: 0;

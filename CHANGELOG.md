@@ -17,11 +17,14 @@ Notable changes. Versions are git tags — `git tag` lists them, `git describe -
 - "Set folder…" for torrents whose files moved.
 - Going back from a torrent keeps the stage, filters and scroll position. `/` focuses search.
 - When Transmission drops out, the last known list stays visible, marked with its time.
+- "Transmission is busy" is its own state, apart from "Can't reach Transmission", with a countdown to the next try. A change that times out says it may still go through later.
 
 ### Fixed
 - Torrents whose files are missing no longer count as ready to archive; they have their own "Needs attention" stop.
 - A tracker error no longer makes a seeding torrent look paused.
 - The list keeps updating after the tab was in the background; polling used to stop until a reload.
+- A busy Transmission is no longer flooded with retries: all tabs share one request, and the waits grow to a minute. Before, abandoned requests could fill its connection queue.
+- Junk figures load after an outage too, so torrents with junk no longer show as ready to move.
 - `bun run dev:mock` no longer writes to the live app's state in `.data`.
 
 ## [0.4.1] — 2026-10-21

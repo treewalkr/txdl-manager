@@ -58,4 +58,23 @@ describe('TransmissionClient session handshake', () => {
 		const c = new TransmissionClient({ baseUrl: 'http://x/rpc', fetchImpl });
 		await expect(c.rpc('session-get')).rejects.toThrow(/401/);
 	});
+
+	it('tells a silent Transmission apart from an unreachable one', async () => {
+		const silent = mock(
+			(): Promise<Response> => Promise.reject(new DOMException('The operation timed out.', 'TimeoutError'))
+		);
+		const c = new TransmissionClient({ baseUrl: 'http://127.0.0.1:1/rpc', fetchImpl: silent });
+		const read = (await c.rpc('torrent-get').catch((e: unknown) => e)) as TransmissionError;
+		expect(read.busy).toBe(true);
+		expect(read.message).not.toContain('later');
+
+		// a change can still go through once it wakes up; say so
+		const write = (await c.rpc('torrent-remove').catch((e: unknown) => e)) as TransmissionError;
+		expect(write.busy).toBe(true);
+		expect(write.message).toContain('may still make this change later');
+
+		const refused = mock((): Promise<Response> => Promise.reject(new Error('ECONNREFUSED')));
+		const d = new TransmissionClient({ baseUrl: 'http://127.0.0.1:1/rpc', fetchImpl: refused });
+		expect(((await d.rpc('session-get').catch((e: unknown) => e)) as TransmissionError).busy).toBe(false);
+	});
 });

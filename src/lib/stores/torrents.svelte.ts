@@ -8,6 +8,8 @@ import type {
 } from '$lib/types';
 
 const POLL_MS = 2000;
+/** When txdl's own server gives no answer, so nothing said how long to wait. */
+const LOST_MS = 5000;
 
 class TorrentStore {
 	// raw: every poll replaces these wholesale, so deep proxies over ~1000
@@ -24,6 +26,12 @@ class TorrentStore {
 	detail = $state.raw<Torrent | null>(null);
 	connected = $state(false);
 	error = $state<string | null>(null);
+	/** Transmission is running but too occupied to answer. */
+	busy = $state(false);
+	/** When the next try is due while disconnected (epoch ms). */
+	nextTry = $state(0);
+	/** For display; `#inFlight` is the guard, so that no effect tracks it. */
+	checking = $state(false);
 	lastUpdated = $state(0);
 	flash = $state<{ message: string; tone: 'ok' | 'error' } | null>(null);
 
@@ -45,37 +53,69 @@ class TorrentStore {
 		return m;
 	});
 
-	#timer: ReturnType<typeof setInterval> | null = null;
+	#timer: ReturnType<typeof setTimeout> | null = null;
+	#polling = false;
 	#inFlight = false;
+	#junkLoaded = false;
 	#junkInFlight = false;
 	#detailId: number | null = null;
-	// the interval already idles while hidden; coming back catches up at once
+	// polling idles while hidden; coming back catches up at once
 	#onVisibility = () => {
 		if (!document.hidden) void this.refresh();
 	};
 
-	refresh = async () => {
+	/** `now` skips the wait the server keeps after a failure. */
+	refresh = async (now = false) => {
 		if (this.#inFlight) return;
 		this.#inFlight = true;
+		this.checking = true;
+		let wait = POLL_MS;
 		try {
-			const res = await fetch('/api/state');
+			const res = await fetch(now ? '/api/state?now' : '/api/state');
 			const body = await res.json();
-			if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+			if (!res.ok) {
+				this.busy = body.busy === true;
+				wait = Math.max(POLL_MS, body.retryIn ?? LOST_MS);
+				throw new Error(body.error ?? `HTTP ${res.status}`);
+			}
 			this.torrents = body.torrents;
 			this.session = body.session;
 			this.config = body.config;
 			this.hrExcluded = body.hr?.excluded ?? [];
 			this.locations = body.locations?.enabled ?? [];
+			// rows are only as true as their junk figures: load them with the
+			// first answer, and again after an outage
+			if (!this.connected || !this.#junkLoaded) void this.refreshJunk();
 			this.connected = true;
+			this.busy = false;
 			this.error = null;
 			this.lastUpdated = Date.now();
 			if (this.#detailId !== null) void this.refreshDetail(this.#detailId);
 		} catch (e) {
+			if (e instanceof TypeError) {
+				// fetch itself failed: this is txdl's server, not Transmission
+				this.busy = false;
+				this.error = 'txdl’s own server isn’t answering.';
+				wait = LOST_MS;
+			} else {
+				this.error = e instanceof Error ? e.message : String(e);
+			}
 			this.connected = false;
-			this.error = e instanceof Error ? e.message : String(e);
+			this.nextTry = Date.now() + wait;
 		} finally {
 			this.#inFlight = false;
+			this.checking = false;
+			this.#schedule(wait);
 		}
+	};
+
+	#schedule = (wait: number) => {
+		if (!this.#polling) return;
+		if (this.#timer) clearTimeout(this.#timer);
+		this.#timer = setTimeout(() => {
+			if (document.hidden) this.#schedule(wait);
+			else void this.refresh();
+		}, wait);
 	};
 
 	refreshDetail = async (id: number) => {
@@ -104,6 +144,7 @@ class TorrentStore {
 			const junk: Record<number, { bytes: number; count: number }> = {};
 			for (const e of body.entries ?? []) junk[e.id] = { bytes: e.bytes, count: e.count };
 			this.junk = junk;
+			this.#junkLoaded = true;
 		} catch {
 			// auxiliary signal — keep the last badges on transient failures
 		} finally {
@@ -112,16 +153,15 @@ class TorrentStore {
 	};
 
 	startPolling = () => {
-		if (this.#timer) return;
-		this.#timer = setInterval(() => {
-			if (!document.hidden) void this.refresh();
-		}, POLL_MS);
+		if (this.#polling) return;
+		this.#polling = true;
 		document.addEventListener('visibilitychange', this.#onVisibility);
 		void this.refresh();
 	};
 
 	stopPolling = () => {
-		if (this.#timer) clearInterval(this.#timer);
+		this.#polling = false;
+		if (this.#timer) clearTimeout(this.#timer);
 		this.#timer = null;
 		document.removeEventListener('visibilitychange', this.#onVisibility);
 	};
@@ -135,15 +175,18 @@ class TorrentStore {
 
 	start = () => {
 		this.startPolling();
-		void this.refreshJunk();
 		return () => this.stopPolling();
 	};
 
 	setFlash = (message: string, tone: 'ok' | 'error' = 'ok') => {
 		this.flash = { message, tone };
-		setTimeout(() => {
-			if (this.flash?.message === message) this.flash = null;
-		}, 4500);
+		// an error may carry advice, so leave time to read it
+		setTimeout(
+			() => {
+				if (this.flash?.message === message) this.flash = null;
+			},
+			tone === 'error' ? 9000 : 4500
+		);
 	};
 
 	act = async (id: number, body: Record<string, unknown>): Promise<boolean> => {

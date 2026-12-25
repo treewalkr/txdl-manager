@@ -12,6 +12,8 @@
 
 	const down = $derived(store.torrents.reduce((s, t) => s + t.rateDownload, 0));
 	const up = $derived(store.torrents.reduce((s, t) => s + t.rateUpload, 0));
+	/** Old speeds would read as live ones, so show none while disconnected. */
+	const rate = (n: number) => (!store.connected ? '–' : n > 0 ? fmtSpeed(n) : '0');
 	const inReview = $derived(page.url.pathname.startsWith('/review'));
 
 	let addOpen = $state(false);
@@ -63,18 +65,19 @@
 		</nav>
 
 		<div class="rates">
-			<span title="Total download speed"><Icon name="down" size={14} />{down > 0 ? fmtSpeed(down) : '0'}</span>
-			<span title="Total upload speed"><Icon name="up" size={14} />{up > 0 ? fmtSpeed(up) : '0'}</span>
+			<span title="Total download speed"><Icon name="down" size={14} />{rate(down)}</span>
+			<span title="Total upload speed"><Icon name="up" size={14} />{rate(up)}</span>
 		</div>
 		<span
 			class="conn"
-			class:off={!store.connected && store.error !== null}
+			class:off={!store.connected && store.error !== null && !store.busy}
+			class:busy={store.busy}
 			title={store.connected ? (store.config?.rpcUrl ?? '') : (store.error ?? 'Connecting…')}
 		>
 			{#if store.connected}
 				<span class="wide">Transmission {store.session?.version?.split(' ')[0] ?? ''}</span>
 			{:else}
-				{store.error ? 'Offline' : 'Connecting…'}
+				{store.busy ? 'Transmission is busy' : store.error ? 'Offline' : 'Connecting…'}
 			{/if}
 		</span>
 		<button
@@ -183,6 +186,13 @@
 		color: var(--band-dim);
 		font-size: 12px;
 		white-space: nowrap;
+	}
+
+	.conn.busy {
+		padding: 3px 9px;
+		border-radius: 6px;
+		background: var(--band-raise);
+		color: var(--band-ink);
 	}
 
 	.conn.off {

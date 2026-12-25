@@ -104,7 +104,7 @@
 	{#each STEPS as step (step.key)}
 		<button
 			class="stop {tone(step.key)}"
-			class:moving={totals[step.key].moving}
+			class:moving={store.connected && totals[step.key].moving}
 			aria-current={active === step.key}
 			onclick={(e) => pick(step.key, e)}
 		>

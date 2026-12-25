@@ -5,7 +5,9 @@ import { env } from './config';
 export class TransmissionError extends Error {
 	constructor(
 		message: string,
-		readonly status: number = 502
+		readonly status: number = 502,
+		/** It took the connection but never answered — running, just occupied. */
+		readonly busy: boolean = false
 	) {
 		super(message);
 		this.name = 'TransmissionError';
@@ -40,6 +42,8 @@ export interface ClientOptions {
 	password?: string;
 	fetchImpl?: FetchLike;
 }
+
+const TIMEOUT_MS = 10_000;
 
 const TORRENT_LIST_FIELDS = [
 	'id',
@@ -102,9 +106,21 @@ export class TransmissionClient {
 					method: 'POST',
 					headers,
 					body: JSON.stringify({ method, arguments: args }),
-					signal: AbortSignal.timeout(10_000)
+					signal: AbortSignal.timeout(TIMEOUT_MS)
 				});
 			} catch (e) {
+				if (e instanceof Error && e.name === 'TimeoutError') {
+					// the request still waits in Transmission's queue, so a change
+					// can take effect long after we stopped listening
+					const late = method.endsWith('-get')
+						? ''
+						: ' It may still make this change later, so check before trying again.';
+					throw new TransmissionError(
+						`Transmission is busy and didn’t answer within ${TIMEOUT_MS / 1000} seconds.${late}`,
+						504,
+						true
+					);
+				}
 				const reason = e instanceof Error ? e.message : String(e);
 				throw new TransmissionError(
 					`Cannot reach Transmission RPC at ${url} (${reason}). Is Transmission running and is the RPC reachable from ${

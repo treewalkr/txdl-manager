@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import ConnectionNotice from '$lib/components/ConnectionNotice.svelte';
 	import CleanDialog from '$lib/components/CleanDialog.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import MoveDialog from '$lib/components/MoveDialog.svelte';
@@ -127,9 +128,13 @@
 			<Track {pipeline} {torrent} large />
 		{/if}
 	{:else}
-		<h1>Loading…</h1>
+		<h1>{store.error ? 'Torrent' : 'Loading…'}</h1>
 	{/if}
 </div>
+
+{#if !store.connected && store.error}
+	<ConnectionNotice full={!torrent} />
+{/if}
 
 {#if torrent && pipeline}
 	<div class="sheet">
