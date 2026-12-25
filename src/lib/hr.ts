@@ -54,5 +54,5 @@ export function hrInfo(
 }
 
 export function hrRuleHint(): string {
-	return 'Hit & Run rule: seed ≤ 1 GiB for 12 h · ≤ 5 GiB for 24 h · > 5 GiB for 48 h.';
+	return 'Up to 1 GiB seeds 12 h, up to 5 GiB 24 h, larger 48 h.';
 }

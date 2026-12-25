@@ -50,7 +50,7 @@ describe('TransmissionClient session handshake', () => {
 		const err = (await c.rpc('session-get').catch((e: unknown) => e)) as TransmissionError;
 		expect(err).toBeInstanceOf(TransmissionError);
 		expect(err.status).toBe(502);
-		expect(err.message).toContain('Cannot reach Transmission RPC');
+		expect(err.message).toContain('Can’t reach Transmission');
 	});
 
 	it('explains 401 auth failures', async () => {

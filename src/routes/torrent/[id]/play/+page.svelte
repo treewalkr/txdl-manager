@@ -31,12 +31,6 @@
 	let listOpen = $state(false); // track-list overlay (persists across switches)
 	let switchNote = $state('');
 
-	const MODE_LABEL: Record<string, string> = {
-		direct: 'Plays as is',
-		remux: 'Repackaged live',
-		transcode: 'Converted live'
-	};
-
 	/* ---------- the torrent's playable files ---------- */
 
 	const tracks = $derived(data.tracks ?? []);
@@ -401,8 +395,8 @@
 			</a>
 			<strong title={data.fileName}>{data.fileName}</strong>
 			<span class="dim">{fmtBytes(data.sizeBytes)}</span>
-			{#if data.mode}
-				<span class="dim mode">{MODE_LABEL[data.mode]}</span>
+			{#if data.mode === 'transcode'}
+				<span class="dim mode">Converting while you watch</span>
 			{/if}
 		</header>
 
@@ -585,7 +579,7 @@
 		position: relative;
 		display: grid;
 		place-items: center;
-		background: #000;
+		background: var(--media);
 	}
 
 	.stage video,
@@ -605,8 +599,8 @@
 		position: absolute;
 		bottom: 18px;
 		padding: 6px 13px;
-		border-radius: 8px;
-		background: rgb(0 0 0 / 0.72);
+		border-radius: var(--r);
+		background: var(--sheet);
 	}
 
 	.big-play {
@@ -618,13 +612,13 @@
 		padding: 0 0 0 4px;
 		border: 0;
 		border-radius: 50%;
-		background: #fff;
-		color: oklch(0.225 0.03 266);
+		background: var(--band-ink);
+		color: var(--sheet);
 		cursor: pointer;
 	}
 
 	.big-play:hover {
-		background: oklch(0.92 0.025 264);
+		background: var(--band-dim);
 	}
 
 	.tracks {
@@ -634,7 +628,7 @@
 		display: flex;
 		flex-direction: column;
 		width: min(360px, calc(100vw - 28px));
-		border-radius: 12px;
+		border-radius: var(--r-l);
 		background: var(--float);
 	}
 
@@ -658,7 +652,7 @@
 		padding: 0 8px;
 		overflow: hidden;
 		border: 0;
-		border-radius: 6px;
+		border-radius: var(--r-s);
 		background: none;
 		text-align: left;
 		text-overflow: ellipsis;
@@ -694,7 +688,7 @@
 		flex: 1;
 		min-width: 90px;
 		height: 26px;
-		border-radius: 4px;
+		border-radius: var(--r);
 		background: linear-gradient(90deg, var(--ink) var(--at), var(--rail) 0) center / 100% 5px no-repeat;
 		cursor: pointer;
 		touch-action: none;
@@ -716,7 +710,7 @@
 		min-height: 28px;
 		padding: 0 9px;
 		border: 0;
-		border-radius: 6px;
+		border-radius: var(--r-s);
 		background: none;
 		color: var(--ink-2);
 		white-space: nowrap;

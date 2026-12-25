@@ -2,8 +2,7 @@
 	import Icon from '$lib/components/Icon.svelte';
 	import { store } from '$lib/stores/torrents.svelte';
 
-	// Two different stories: "busy" passes on its own and nothing is wrong,
-	// "can't reach" may need the user. `full` is for when there is no list yet.
+	// `full` is for when there is no list to show yet.
 	let { full = false }: { full?: boolean } = $props();
 
 	let now = $state(Date.now());
@@ -32,36 +31,26 @@
 {#if full}
 	<div class="empty">
 		<h2>{title}</h2>
-		{#if store.busy}
-			<p>
-				It’s running but not answering, most likely because it’s copying or checking files. Your
-				torrents show up here once it’s free.
-			</p>
-		{:else}
-			<p>
-				It may be closed, or so busy copying files that it turns connections away. If it’s open and
-				copying, just let it finish.
-			</p>
-			<p>
-				Otherwise check that remote access is on. If txdl runs in Docker,
-				<code>rpc-bind-address</code> must also allow connections from
-				<code>host.docker.internal</code>.
-			</p>
-			<details>
-				<summary>Technical details</summary>
-				{store.error}
-			</details>
-		{/if}
+		<p>{store.busy ? 'It’s probably copying or checking files.' : 'It’s closed, or too busy to take connections.'}</p>
 		<p class="next">{next}</p>
 		{@render retry()}
+		{#if !store.busy}
+			<details>
+				<summary>Not busy, but still no connection?</summary>
+				<p>
+					Turn on remote access in Transmission. For txdl in Docker, <code>rpc-bind-address</code> must
+					also allow <code>host.docker.internal</code>.
+				</p>
+				<p>{store.error}</p>
+			</details>
+		{/if}
 	</div>
 {:else}
 	<div class="bar" class:busy={store.busy}>
 		<Icon name={store.busy ? 'clock' : 'warning'} />
 		<span title={store.error}>
 			<span role="status">
-				{title}{store.busy ? ', most likely copying or checking files' : '. It may be closed, or too busy to take connections'}.
-				{#if store.lastUpdated > 0}This is the list as of {asOf}.{/if}
+				{title}.{#if store.lastUpdated > 0}{' '}Showing the list from {asOf}.{/if}
 			</span>
 			<span class="next">{next}</span>
 		</span>
@@ -88,7 +77,7 @@
 	}
 
 	details {
-		margin-top: 10px;
+		margin-top: 20px;
 		font-size: 12px;
 		overflow-wrap: anywhere;
 	}
@@ -97,7 +86,6 @@
 		cursor: pointer;
 	}
 
-	/* the count must not nudge the text around it */
 	.next {
 		font-variant-numeric: tabular-nums;
 	}

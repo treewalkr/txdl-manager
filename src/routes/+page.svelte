@@ -1,11 +1,13 @@
 <script lang="ts">
-	import Icon from '$lib/components/Icon.svelte';
+	import Icon, { type IconName } from '$lib/components/Icon.svelte';
 	import PipelineNav from '$lib/components/PipelineNav.svelte';
 	import Track from '$lib/components/Track.svelte';
 	import ConnectionNotice from '$lib/components/ConnectionNotice.svelte';
 	import CleanDialog from '$lib/components/CleanDialog.svelte';
+	import Menu from '$lib/components/Menu.svelte';
 	import MoveDialog from '$lib/components/MoveDialog.svelte';
 	import RemoveDialog from '$lib/components/RemoveDialog.svelte';
+	import { request } from '$lib/api';
 	import { browser } from '$app/environment';
 	import { goto } from '$app/navigation';
 	import { onMount, tick } from 'svelte';
@@ -53,34 +55,24 @@
 	import { view } from '$lib/stores/view.svelte';
 	import type { Torrent } from '$lib/types';
 
-	// Row-level "watch this": the 2s list poll has no file data, so lazily fetch
-	// the detail once and play its largest fully-downloaded video file.
-	async function quickPlay(t: Torrent) {
+	/** The list has no file data, so look the files up and play the largest video. */
+	async function playVideo(id: number) {
 		try {
-			const res = await fetch(`/api/torrents/${t.id}`);
-			if (!res.ok) throw new Error(`HTTP ${res.status}`);
-			const { torrent } = (await res.json()) as { torrent: Torrent };
-			const files = torrent.files ?? [];
-			const stats = torrent.fileStats ?? [];
+			const { torrent } = await request<{ torrent: Torrent }>(`/api/torrents/${id}`);
 			let best = -1;
-			for (let i = 0; i < files.length; i++) {
-				if (!isVideoFile(files[i].name)) continue;
-				const done = stats[i]?.bytesCompleted ?? files[i].bytesCompleted;
-				if (done < files[i].length) continue;
-				if (best < 0 || files[i].length > files[best].length) best = i;
-			}
-			if (best < 0) {
-				store.setFlash(`No completed video file in "${t.name}"`);
-				return;
-			}
-			await goto(`/torrent/${t.id}/play?file=${best}`);
+			const files = torrent.files ?? [];
+			files.forEach((f, i) => {
+				const done = torrent.fileStats?.[i]?.bytesCompleted ?? f.bytesCompleted;
+				if (!isVideoFile(f.name) || done < f.length) return;
+				if (best < 0 || f.length > files[best].length) best = i;
+			});
+			if (best < 0) store.setFlash('No finished video in this torrent', 'error');
+			else await goto(`/torrent/${id}/play?file=${best}`);
 		} catch {
-			store.setFlash('Could not load the file list for playback.');
+			store.setFlash('Couldn’t load the file list', 'error');
 		}
 	}
 
-	// column show/hide + Name width; the table is client-rendered only, so
-	// reading localStorage at init cannot fight SSR hydration
 	let prefs = $state<ColumnPrefs>(
 		browser ? parsePrefs(localStorage.getItem(PREFS_STORAGE_KEY)) : DEFAULT_PREFS
 	);
@@ -89,12 +81,10 @@
 		if (browser) localStorage.setItem(PREFS_STORAGE_KEY, serializePrefs(prefs));
 	});
 
-	// grouping is a view mode like columns: same client-only localStorage deal
 	const initialGrouping = browser
 		? parseGroupingPrefs(localStorage.getItem(GROUPING_STORAGE_KEY))
 		: DEFAULT_GROUPING;
 	let grouping = $state<GroupingPrefs>(initialGrouping);
-	// collapse state lives in the set; `grouping` keeps only the mode
 	const collapsedDirs = new SvelteSet<string>(initialGrouping.collapsed);
 
 	$effect(() => {
@@ -107,7 +97,6 @@
 
 	const dataCols = $derived(visibleDataColumns(prefs));
 
-	/** Name is the always-first identity column; its def drives its header. */
 	const NAME_COL = COLUMNS[0];
 
 	function sortBy(col: ColumnDef) {
@@ -124,15 +113,20 @@
 		return view.sortDir === 1 ? 'ascending' : 'descending';
 	}
 
-	// multi-select (Finder-style) + right-click context menu
 	const selection = new SvelteSet<number>();
 	let anchorId: number | null = $state(null);
-	let ctx = $state<{ ids: number[]; single: Torrent | null; x: number; y: number } | null>(null);
 
-	// one dialog at a time; its targets are captured when it opens
-	let dialog = $state<{ kind: 'clean' | 'move' | 'relocate' | 'remove'; ids: number[] } | null>(
-		null
-	);
+	const MENU_WIDTH = 230;
+	let menu = $state.raw<{
+		kind: 'row' | 'view';
+		ids: number[];
+		x: number;
+		y: number;
+		opener: HTMLElement | null;
+	} | null>(null);
+
+	type DialogKind = 'clean' | 'move' | 'relocate' | 'remove';
+	let dialog = $state.raw<{ kind: DialogKind; ids: number[] } | null>(null);
 
 	const STATUSES: { key: FilterKey; label: string }[] = [
 		{ key: 'all', label: 'Any status' },
@@ -147,7 +141,6 @@
 
 	const staged = $derived(store.torrents.filter((t) => inStage(pipe(t), view.stage)));
 
-	/** Folders holding torrents of this stage, for the location filter. */
 	const places = $derived.by(() => {
 		const m = new Map<string, number>();
 		if (view.place) m.set(view.place, 0);
@@ -194,118 +187,53 @@
 		});
 	});
 
-	const filteredBytes = $derived(filtered.reduce((s, t) => s + t.sizeWhenDone, 0));
-	const filteredJunk = $derived(filtered.reduce((s, t) => s + pipe(t).junkBytes, 0));
-
-	/** The yellow stops, in words. */
-	const waiting = $derived.by(() => {
-		const at = (s: StageFilter) => filtered.filter((t) => inStage(pipe(t), s)).length;
-		const jobs = [
-			[at('clean'), 'to clean'],
-			[at('move'), 'to move'],
-			[at('remove'), 'to remove']
-		].filter(([n]) => Number(n) > 0);
-		if (jobs.length === 0) return 'Nothing is waiting for you.';
-		return `Waiting for you: ${jobs.map(([n, what]) => `${Number(n).toLocaleString()} ${what}`).join(', ')}.`;
-	});
-
-	/** What this stage is about, in one line, and the one thing to do there. */
-	const brief = $derived.by(() => {
-		const n = filtered.length;
-		const stopped = filtered.filter(isStopped).length;
-		const size = fmtBytes(filteredBytes);
-		switch (view.stage) {
-			case 'download': {
-				const left = filtered.reduce((s, t) => s + t.leftUntilDone, 0);
-				return {
-					title: plural(n, 'unfinished download'),
-					text: `${n - stopped} running, ${stopped} paused, ${fmtBytes(left)} left to fetch.`
-				};
-			}
-			case 'seed':
-				return {
-					title: `${plural(n, 'torrent')} still ${n === 1 ? 'owes' : 'owe'} seed time`,
-					text: 'Up to 1 GiB seeds 12 h, up to 5 GiB 24 h, larger 48 h. Time only counts while seeding.'
-				};
-			case 'clean':
-				return {
-					title: `${fmtBytes(filteredJunk)} of deselected files on disk`,
-					text: `Left over in ${plural(n, 'torrent')}. Cleaning up keeps every file you selected.`
-				};
-			case 'move':
-				return {
-					title: `${plural(n, 'torrent')} ready to move`,
-					text: `Seed time is done and nothing is left to clean. ${size} in all.`
-				};
-			case 'remove':
-				return {
-					title: `${plural(n, 'torrent')} in the archive`,
-					text: 'Transmission no longer needs these. Removing them keeps the files.'
-				};
-			case 'attention':
-				return {
-					title: `${plural(n, 'torrent')} stopped on an error`,
-					text: 'If a drive is unplugged, reconnect it and resume. If the files moved, set their new folder.'
-				};
-			default:
-				return { title: plural(n, 'torrent'), text: waiting };
-		}
+	/** What the header can't show: a filtered count, or what to do here. */
+	const note = $derived.by(() => {
+		if (narrowed) return `${filtered.length.toLocaleString()} of ${plural(staged.length, 'torrent')}`;
+		if (filtered.length === 0) return '';
+		if (view.stage === 'seed') return hrRuleHint();
+		if (view.stage === 'attention')
+			return 'Drive unplugged? Reconnect it and resume. Files moved? Set their folder.';
+		return '';
 	});
 
 	const stageAction = $derived.by((): { label: string; run: () => void } | null => {
-		const all = filtered.length > 1 ? `all ${filtered.length.toLocaleString()}` : '';
 		const ids = filtered.map((t) => t.id);
 		if (ids.length === 0) return null;
+		const all = ids.length > 1 ? ` all ${ids.length.toLocaleString()}` : '';
 		switch (view.stage) {
 			case 'seed': {
-				const idle = filtered.filter(isStopped).map((t) => t.id);
-				if (idle.length === 0) return null;
-				return {
-					label: `Resume ${idle.length} paused`,
-					run: () => void store.actMany(idle, { action: 'start' })
-				};
+				const paused = filtered.filter(isStopped).map((t) => t.id);
+				if (paused.length === 0) return null;
+				return { label: `Resume ${paused.length} paused`, run: () => void store.act(paused, 'start') };
 			}
 			case 'clean':
-				return { label: `Clean up ${all}…`.replace(' …', '…'), run: () => openDialog('clean', ids) };
+				return { label: `Clean up${all}…`, run: () => openDialog('clean', ids) };
 			case 'move':
-				return { label: `Move ${all}…`.replace(' …', '…'), run: () => openDialog('move', ids) };
+				return { label: `Move${all}…`, run: () => openDialog('move', ids) };
 			case 'remove':
-				return { label: `Remove ${all}…`.replace(' …', '…'), run: () => openDialog('remove', ids) };
+				return { label: `Remove${all}…`, run: () => openDialog('remove', ids) };
 			default:
 				return null;
 		}
 	});
 
-	const EMPTY: Record<StageFilter, { title: string; text: string }> = {
-		all: {
-			title: 'No torrents yet',
-			text: 'Add a magnet link or .torrent URL and it starts at Download.'
-		},
-		download: {
-			title: 'Every download is finished',
-			text: 'New torrents show up here until all their files have arrived.'
-		},
-		seed: { title: 'No seed time owed', text: hrRuleHint() },
-		clean: {
-			title: 'No junk on disk',
-			text: 'Files you uncheck in a torrent show up here while they still take up space.'
-		},
-		move: {
-			title: 'Nothing waiting to move',
-			text: 'Torrents arrive here once their seed time is done and their junk is gone.'
-		},
+	const EMPTY: Record<StageFilter, { title: string; text?: string }> = {
+		all: { title: 'No torrents yet', text: 'Add a magnet link or .torrent URL to start.' },
+		download: { title: 'Nothing is downloading' },
+		seed: { title: 'No seed time owed' },
+		clean: { title: 'No junk on disk', text: 'Files you uncheck in a torrent show up here.' },
+		move: { title: 'Nothing to move' },
 		remove: {
-			title: 'Nothing in the archive yet',
-			text: 'Torrents arrive here after a move and can then leave Transmission.'
+			title: 'Nothing to remove',
+			text: 'Torrents show up here once their files are in the archive.'
 		},
-		attention: { title: 'Nothing needs attention', text: 'Transmission reports no errors.' }
+		attention: { title: 'No errors' }
 	};
 
 	function selectStage(stage: StageFilter) {
 		if (stage === view.stage) return;
 		view.stage = stage;
-		// Finder folder-change semantics: switching views drops the selection
-		// instead of keeping rows you can't see
 		clearSelection();
 		if (scroller) scroller.scrollTop = 0;
 	}
@@ -316,19 +244,17 @@
 		view.place = '';
 	}
 
-	function openDialog(kind: 'clean' | 'move' | 'relocate' | 'remove', ids: number[]) {
-		ctx = null;
+	function openDialog(kind: DialogKind, ids: number[]) {
+		menu = null;
 		dialog = { kind, ids };
 	}
 
 	// ---------- grouping by location ----------
 
-	/** Per-location row counts under the filter but without the search
-	 *  query, so a narrowed group header can read `matches/total`. */
+	/** Counts before filtering, so a header can say "3 of 12". */
 	const dirTotals = $derived.by(() => {
 		const m = new Map<string, number>();
-		for (const t of staged)
-			m.set(t.downloadDir, (m.get(t.downloadDir) ?? 0) + 1);
+		for (const t of staged) m.set(t.downloadDir, (m.get(t.downloadDir) ?? 0) + 1);
 		return m;
 	});
 
@@ -336,9 +262,7 @@
 
 	type RenderItem = { kind: 'group'; group: TorrentGroup } | { kind: 'row'; torrent: Torrent };
 
-	/** The flat order actually on screen: section headers with their expanded
-	 *  rows, collapsed sections skipped. Selection, arrows and ⌘A operate on
-	 *  exactly what is visible — Finder list-view semantics. */
+	/** Rows in the order shown. Selection and arrow keys follow exactly this. */
 	const renderItems = $derived.by(() => {
 		if (!groups) return filtered.map((torrent): RenderItem => ({ kind: 'row', torrent }));
 		const items: RenderItem[] = [];
@@ -353,41 +277,26 @@
 	const filteredIds = $derived(renderItems.flatMap((i) => (i.kind === 'row' ? [i.torrent.id] : [])));
 	const selectedIds = $derived([...selection]);
 	const picked = $derived(summarize(selectedIds));
-	const ctxIds = $derived(ctx?.ids ?? []);
-	const ctxSingle = $derived(ctx?.single ?? null);
-	const ctxPicked = $derived(summarize(ctxIds));
 
-	/** What a set of torrents has in common — decides which actions to offer. */
+	/** What these torrents have in common, to decide which actions to offer. */
 	function summarize(ids: number[]) {
-		let bytes = 0;
-		let owing = 0;
-		let excluded = 0;
-		let stopped = 0;
-		const junk: number[] = [];
-		const stages = new Set<string>();
-		for (const id of ids) {
-			const t = store.byId(id);
-			if (!t) continue;
-			const p = pipe(t);
-			bytes += t.sizeWhenDone;
-			stages.add(p.stage);
-			if (p.hr.inGroup) owing++;
-			if (p.hr.excluded) excluded++;
-			if (isStopped(t)) stopped++;
-			if (p.junkBytes > 0) junk.push(id);
-		}
-		const next = stages.size === 1 ? [...stages][0] : null;
-		return { bytes, owing, excluded, stopped, junk, next, count: ids.length };
-	}
-
-	function toggle(t: Torrent) {
-		void store.act(t.id, { action: isStopped(t) ? 'start' : 'stop' });
+		const torrents = ids.map(store.byId).filter((t): t is Torrent => t !== undefined);
+		const lines = torrents.map(pipe);
+		const stages = new Set(lines.map((p) => p.stage));
+		return {
+			bytes: torrents.reduce((s, t) => s + t.sizeWhenDone, 0),
+			stage: stages.size === 1 ? [...stages][0] : null,
+			canResume: torrents.some(isStopped),
+			canPause: torrents.some((t) => !isStopped(t)),
+			owing: lines.some((p) => p.hr.inGroup),
+			skipped: lines.some((p) => p.hr.excluded),
+			junk: ids.filter((id) => (store.pipelines.get(id)?.junkBytes ?? 0) > 0)
+		};
 	}
 
 	// ---------- selection + context menu ----------
 
-	// drop ids that left this stage (removed, moved along, sorted out elsewhere):
-	// a bulk action must not reach rows that are no longer here
+	// a bulk action must not reach torrents that have left this stage
 	$effect(() => {
 		const live = new Set(staged.map((t) => t.id));
 		for (const id of [...selection]) {
@@ -411,123 +320,80 @@
 		return Number.isInteger(id) ? id : null;
 	}
 
-	/** Shift-click first extends the browser's own text selection, which the
-	 *  click guard would then mistake for a deliberate one — suppress it on
-	 *  rows so the range selection gets through. */
+	/** Shift-click would select text, and the click handler then ignores the click. */
 	function onWindowMousedown(e: MouseEvent) {
 		if (!e.shiftKey || e.button !== 0) return;
 		const el = e.target instanceof Element ? e.target : null;
-		if (el?.closest('a, button, input, select, textarea, label')) return;
+		if (el?.closest(CONTROLS)) return;
 		if (rowIdFrom(e) === null) return;
 		e.preventDefault();
 		window.getSelection()?.removeAllRanges();
 	}
 
-	function onWindowClick(e: MouseEvent) {
-		const el = e.target instanceof Element ? e.target : null;
-		if (el?.closest('.more-btn')) return;
-		ctx = null;
-		if (el?.closest('.menu, .view-btn, .col-resize, .modal, .toast, .sel-bar')) return;
-		if (colsOpen) closeCols();
-		// don't fight text selection or interactive controls
-		if (window.getSelection()?.toString()) return;
-		if (el?.closest('a, button, input, select, textarea, label')) return;
-		const id = rowIdFrom(e);
-		if (id === null) {
-			if (el?.closest('.list')) clearSelection();
-			return;
-		}
-		const upd = applySelection(
-			selection,
-			id,
-			{ meta: e.metaKey || e.ctrlKey, shift: e.shiftKey },
-			filteredIds,
-			anchorId
-		);
-		setAllSelection([...upd.selection]);
-		anchorId = upd.anchor;
+	const CONTROLS = 'a, button, input, select, textarea, label';
+
+	function select(id: number, mods: { meta: boolean; shift: boolean }) {
+		const next = applySelection(selection, id, mods, filteredIds, anchorId);
+		setAllSelection([...next.selection]);
+		anchorId = next.anchor;
 	}
 
-	// ---------- context menu (mouse + keyboard) ----------
-
-	let ctxMenuEl: HTMLElement | undefined = $state();
-	let ctxOpener: HTMLElement | null = null;
+	function onWindowClick(e: MouseEvent) {
+		const el = e.target instanceof Element ? e.target : null;
+		if (!el?.closest('.list') || el.closest(`${CONTROLS}, .col-resize`)) return;
+		if (window.getSelection()?.toString()) return; // the user is selecting text
+		const id = rowIdFrom(e);
+		if (id === null) clearSelection();
+		else select(id, { meta: e.metaKey || e.ctrlKey, shift: e.shiftKey });
+	}
 
 	function nameLinkOf(id: number): HTMLAnchorElement | null {
 		return document.querySelector(`tr[data-torrent-id="${id}"] a.t-name`);
 	}
 
-	// the menu takes focus when it opens, and moves up when it would overflow
-	$effect(() => {
-		if (!ctx || !ctxMenuEl) return;
-		const el = ctxMenuEl;
-		const y = Math.max(8, Math.min(ctx.y, window.innerHeight - el.offsetHeight - 8));
-		if (y !== ctx.y) ctx.y = y;
-		void tick().then(() => el.querySelector<HTMLElement>('button.menu-item')?.focus());
-	});
-
-	/** Finder semantics: the menu acts on the whole selection when the
-	 * right-clicked row is part of it, otherwise on just that row */
-	function openCtx(id: number, x: number, y: number, opener: HTMLElement | null) {
-		if (!selection.has(id)) {
-			setAllSelection([id]);
-			anchorId = id;
+	/** As in Finder: acts on the whole selection when the row is part of it. */
+	function openRowMenu(id: number, x: number, y: number, opener: HTMLElement | null) {
+		if (menu?.opener && menu.opener === opener) {
+			menu = null;
+			return;
 		}
-		const ids = [...selection];
-		if (colsOpen) closeCols();
-		ctxOpener = opener;
-		ctx = {
-			ids,
-			single: ids.length === 1 ? (store.byId(ids[0]) ?? null) : null,
-			x: Math.max(8, Math.min(x, window.innerWidth - 250)),
-			y
-		};
+		if (!selection.has(id)) select(id, { meta: false, shift: false });
+		menu = { kind: 'row', ids: [...selection], x, y, opener };
 	}
 
-	function openRowMenu(e: MouseEvent & { currentTarget: HTMLElement }, id: number) {
-		const r = e.currentTarget.getBoundingClientRect();
-		openCtx(id, r.right - 230, r.bottom + 4, e.currentTarget);
+	function openMenuBelow(button: HTMLElement, id: number) {
+		const r = button.getBoundingClientRect();
+		openRowMenu(id, r.right - MENU_WIDTH, r.bottom + 4, button);
 	}
 
-	function closeCtx() {
-		// hand focus back only when a keyboard user was inside the menu
-		if (ctxOpener && ctxMenuEl?.contains(document.activeElement)) ctxOpener.focus();
-		ctxOpener = null;
-		ctx = null;
+	function toggleViewMenu(button: HTMLElement) {
+		if (menu?.kind === 'view') {
+			menu = null;
+			return;
+		}
+		const r = button.getBoundingClientRect();
+		menu = { kind: 'view', ids: [], x: r.right - MENU_WIDTH, y: r.bottom + 6, opener: button };
 	}
 
-	/** Finder habit: double-click opens the row's details */
 	function onWindowDblclick(e: MouseEvent) {
-		const el = e.target instanceof Element ? e.target : null;
-		if (el?.closest('a, button, input, select, textarea, label')) return;
+		if (e.target instanceof Element && e.target.closest(CONTROLS)) return;
 		const id = rowIdFrom(e);
-		if (id !== null) void openDetail(id);
+		if (id !== null) void goto(`/torrent/${id}`);
 	}
 
 	function onWindowContext(e: MouseEvent) {
 		const id = rowIdFrom(e);
-		if (id === null) {
-			ctx = null; // right-click elsewhere: dismiss, keep the native menu
-			return;
-		}
+		if (id === null) return;
 		e.preventDefault();
-		openCtx(id, e.clientX, e.clientY, nameLinkOf(id));
+		menu = null;
+		openRowMenu(id, e.clientX, e.clientY, nameLinkOf(id));
 	}
 
-	/** Finder-style arrows: move focus along the filtered rows and select */
 	function moveRowFocus(fromId: number, delta: 1 | -1, shift: boolean) {
 		const next = filteredIds[filteredIds.indexOf(fromId) + delta];
 		if (next === undefined) return;
 		nameLinkOf(next)?.focus();
-		const upd = applySelection(selection, next, { meta: false, shift }, filteredIds, anchorId);
-		setAllSelection([...upd.selection]);
-		anchorId = upd.anchor;
-	}
-
-	function selectAs(id: number, mods: { meta: boolean; shift: boolean }) {
-		const upd = applySelection(selection, id, mods, filteredIds, anchorId);
-		setAllSelection([...upd.selection]);
-		anchorId = upd.anchor;
+		select(next, { meta: false, shift });
 	}
 
 	// ---------- name column resize ----------
@@ -537,15 +403,8 @@
 	let resizeStartWidth = DEFAULT_NAME_WIDTH;
 
 	function onResizePointerDown(e: PointerEvent & { currentTarget: HTMLElement }) {
-		// touch drags are allowed too; only reject non-primary mouse buttons
-		if (e.pointerType === 'mouse' && e.button !== 0) return;
-		// capture keeps the moves coming when the pointer outruns the thin
-		// handle; synthetic/unavailable pointers just drag without it
-		try {
-			e.currentTarget.setPointerCapture(e.pointerId);
-		} catch {
-			/* pointer id not capturable — the listener below still tracks */
-		}
+		if (e.button !== 0) return;
+		e.currentTarget.setPointerCapture(e.pointerId);
 		resizeStartX = e.clientX;
 		resizeStartWidth = prefs.nameWidth;
 		resizing = true;
@@ -557,15 +416,11 @@
 		prefs.nameWidth = clampNameWidth(resizeStartWidth + e.clientX - resizeStartX);
 	}
 
-	function onResizePointerEnd(e: PointerEvent & { currentTarget: HTMLElement }) {
-		if (!resizing) return;
+	function onResizePointerEnd() {
 		resizing = false;
 		document.body.classList.remove('col-resizing');
-		if (e.currentTarget.hasPointerCapture(e.pointerId))
-			e.currentTarget.releasePointerCapture(e.pointerId);
 	}
 
-	/** keyboard fallback for the drag handle: ±16px, Shift = ±64px */
 	function onResizeKeydown(e: KeyboardEvent) {
 		const step = e.shiftKey ? 64 : 16;
 		if (e.key === 'ArrowLeft') prefs.nameWidth = clampNameWidth(prefs.nameWidth - step);
@@ -576,49 +431,10 @@
 		e.preventDefault();
 	}
 
-	// ---------- columns menu ----------
-
-	let colsOpen = $state(false);
-	let colsBtnEl: HTMLElement | undefined = $state();
-	let colsMenuEl: HTMLElement | undefined = $state();
-	let colsPos = $state({ x: 0, y: 0 });
-
-	// the menu takes focus when it opens, whichever way it was opened
-	$effect(() => {
-		if (colsOpen && colsMenuEl) {
-			void tick().then(() =>
-				colsMenuEl?.querySelector<HTMLElement>('button.menu-item:not([disabled])')?.focus()
-			);
-		}
-	});
-
-	function toggleColsMenu() {
-		if (colsOpen) {
-			closeCols();
-			return;
-		}
-		const r = colsBtnEl?.getBoundingClientRect();
-		colsPos = {
-			x: Math.max(8, Math.min((r?.right ?? 8) - 230, window.innerWidth - 250)),
-			y: Math.max(8, Math.min((r?.bottom ?? 0) + 6, window.innerHeight - 400))
-		};
-		colsOpen = true;
-	}
-
-	function closeCols() {
-		// hand focus back only when a keyboard user was inside the menu
-		if (colsBtnEl && colsMenuEl?.contains(document.activeElement)) colsBtnEl.focus();
-		colsOpen = false;
-	}
-
 	function toggleColumn(key: ColumnKey) {
 		prefs.hidden = prefs.hidden.includes(key)
 			? prefs.hidden.filter((k) => k !== key)
 			: [...prefs.hidden, key];
-	}
-
-	function showAllColumns() {
-		prefs.hidden = [];
 	}
 
 	function toggleGroup(key: string) {
@@ -626,122 +442,51 @@
 		else collapsedDirs.add(key);
 	}
 
-	function closePopups() {
-		closeCtx();
-		if (colsOpen) closeCols();
-	}
-
-	/** Arrow/Home/End roving inside an open popup menu */
-	function roveMenuItems(menu: HTMLElement | undefined, selector: string, e: KeyboardEvent) {
-		if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End')
-			return;
-		const items = menu ? [...menu.querySelectorAll<HTMLElement>(selector)] : [];
-		if (items.length === 0) return;
-		e.preventDefault();
-		const active = items.indexOf(document.activeElement as HTMLElement);
-		let next: number;
-		if (e.key === 'Home') next = 0;
-		else if (e.key === 'End') next = items.length - 1;
-		else if (active === -1) next = e.key === 'ArrowDown' ? 0 : items.length - 1;
-		else next = (active + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-		items[next].focus();
-	}
-
 	function onWindowKeydown(e: KeyboardEvent) {
-		// roving focus inside the open menu
-		if (ctx) {
-			if (e.key === 'Escape') {
+		const target = e.target instanceof Element ? e.target : null;
+		// each row's name link is its one tab stop, so row keys live there
+		const id = target?.matches('a.t-name') ? rowIdFrom(e) : null;
+		if (target && id !== null) {
+			if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
 				e.preventDefault();
-				closeCtx();
+				moveRowFocus(id, e.key === 'ArrowDown' ? 1 : -1, e.shiftKey);
 				return;
 			}
-			if (e.key === 'Tab') {
-				closeCtx(); // the menu is a detour, not a tab trap
-				return;
-			}
-			roveMenuItems(ctxMenuEl, 'button.menu-item', e);
-			return;
-		}
-		if (colsOpen) {
-			if (e.key === 'Escape') {
+			if (e.key === ' ') {
 				e.preventDefault();
-				closeCols();
+				select(id, { meta: true, shift: e.shiftKey });
 				return;
 			}
-			if (e.key === 'Tab') {
-				closeCols(); // the menu is a detour, not a tab trap
+			if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+				e.preventDefault();
+				const r = target.getBoundingClientRect();
+				openRowMenu(id, r.left, r.bottom + 4, target as HTMLElement);
 				return;
 			}
-			roveMenuItems(colsMenuEl, 'button.menu-item:not([disabled])', e);
-			return;
-		}
-		// keyboard selection lives on the torrent-name links (one tab stop per row)
-		if (e.target instanceof Element && e.target.matches('a.t-name')) {
-			const id = rowIdFrom(e);
-			if (id !== null) {
-				if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-					e.preventDefault();
-					moveRowFocus(id, e.key === 'ArrowDown' ? 1 : -1, e.shiftKey);
-					return;
-				}
-				if (e.key === ' ') {
-					e.preventDefault(); // without this the page scrolls
-					selectAs(id, { meta: true, shift: e.shiftKey });
-					return;
-				}
-				if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
-					e.preventDefault();
-					const link = e.target as HTMLElement;
-					const r = link.getBoundingClientRect();
-					openCtx(id, r.left, r.bottom + 4, link);
-					return;
-				}
-			}
-		}
-		const typing =
-			e.target instanceof Element &&
-			e.target.closest('input, textarea, select, [contenteditable]') !== null;
-		if (e.key === '/' && !typing) {
-			e.preventDefault();
-			searchEl?.focus();
-			return;
 		}
 		if (e.key === 'Escape') {
 			clearSelection();
 			return;
 		}
-		if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
-			// let ⌘A behave normally while typing in the search box
-			if (typing) return;
+		if (target?.closest('input, textarea, select')) return;
+		if (e.key === '/') {
+			e.preventDefault();
+			searchEl?.focus();
+		} else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
 			e.preventDefault();
 			setAllSelection(filteredIds);
 			anchorId = filteredIds[0] ?? null;
 		}
 	}
 
-	function bulk(ids: number[], action: 'start' | 'stop' | 'verify') {
-		ctx = null;
-		void store.actMany(ids, { action });
-	}
-
-	function bulkHr(ids: number[], op: 'exclude' | 'include') {
-		ctx = null;
-		void store.setHr(ids, op);
-	}
-
-	async function openDetail(id: number) {
-		ctx = null;
-		await goto(`/torrent/${id}`);
-	}
-
 	async function copyMagnet(t: Torrent) {
-		ctx = null;
-		const magnet = `magnet:?xt=urn:btih:${t.hashString}&dn=${encodeURIComponent(t.name)}`;
 		try {
-			await navigator.clipboard.writeText(magnet);
+			await navigator.clipboard.writeText(
+				`magnet:?xt=urn:btih:${t.hashString}&dn=${encodeURIComponent(t.name)}`
+			);
 			store.setFlash('Magnet link copied');
 		} catch {
-			store.setFlash('Could not copy the magnet link', 'error');
+			store.setFlash('Couldn’t copy the magnet link', 'error');
 		}
 	}
 
@@ -757,7 +502,7 @@
 
 	function onListScroll(e: Event & { currentTarget: HTMLElement }) {
 		view.scrollTop = e.currentTarget.scrollTop;
-		closePopups();
+		menu = null;
 	}
 </script>
 
@@ -767,34 +512,7 @@
 	ondblclick={onWindowDblclick}
 	oncontextmenu={onWindowContext}
 	onkeydown={onWindowKeydown}
-	onresize={closePopups}
 />
-
-{#snippet actions(ids: number[], sum: ReturnType<typeof summarize>)}
-	{#if sum.stopped > 0}
-		<button class="btn small" onclick={() => bulk(ids, 'start')}><Icon name="play" size={13} />Resume</button>
-	{/if}
-	{#if sum.stopped < ids.length}
-		<button class="btn small" onclick={() => bulk(ids, 'stop')}><Icon name="pause" size={13} />Pause</button>
-	{/if}
-	<button class="btn small" onclick={() => bulk(ids, 'verify')}>Verify</button>
-	{#if sum.owing > 0}
-		<button class="btn small" onclick={() => bulkHr(ids, 'exclude')}>Skip seed time</button>
-	{/if}
-	{#if sum.excluded > 0}
-		<button class="btn small" onclick={() => bulkHr(ids, 'include')}>Restore seed time</button>
-	{/if}
-	<span class="sel-sep"></span>
-	{#if sum.junk.length > 0}
-		<button class="btn small" class:go={sum.next === 'clean'} onclick={() => openDialog('clean', sum.junk)}>Clean up…</button>
-	{/if}
-	{#if sum.next === 'attention'}
-		<button class="btn small" onclick={() => openDialog('relocate', ids)}>Set folder…</button>
-	{:else}
-		<button class="btn small" class:go={sum.next === 'move'} onclick={() => openDialog('move', ids)}>Move…</button>
-	{/if}
-	<button class="btn small" class:go={sum.next === 'remove'} onclick={() => openDialog('remove', ids)}>Remove…</button>
-{/snippet}
 
 <div class="band">
 	<PipelineNav active={view.stage} onselect={selectStage} />
@@ -805,59 +523,43 @@
 {/if}
 
 <section class="list">
+	<h1 class="visually-hidden">Torrents</h1>
 	{#if !loaded && store.error}
 		<ConnectionNotice full />
 	{:else}
 		<div class="tools">
-			<div class="brief">
-				{#if loaded}
-					<div>
-						<h1>{brief.title}</h1>
-						<p>{brief.text}</p>
-					</div>
-					{#if stageAction}
-						<button class="btn go" onclick={stageAction.run}>{stageAction.label}</button>
-					{/if}
-				{:else}
-					<div class="ghost" aria-hidden="true"></div>
-				{/if}
-			</div>
-			<div class="filters">
-				<label class="search">
-					<span class="visually-hidden">Search torrents</span>
-					<Icon name="search" />
-					<input type="search" placeholder="Search" title="Press / to search" bind:this={searchEl} bind:value={view.query} />
-				</label>
-				<select
-					aria-label="Status"
-					class:set={view.status !== 'all'}
-					bind:value={() => view.status, (v) => { view.status = v; clearSelection(); }}
-				>
-					{#each STATUSES as s (s.key)}
-						<option value={s.key}>{s.label}</option>
-					{/each}
-				</select>
-				<select
-					aria-label="Location"
-					class="place"
-					class:set={view.place !== ''}
-					bind:value={() => view.place, (v) => { view.place = v; clearSelection(); }}
-				>
-					<option value="">Any location</option>
-					{#each places as [dir, n] (dir)}
-						<option value={dir}>{dir} ({n})</option>
-					{/each}
-				</select>
-				<button
-					class="btn view-btn"
-					aria-haspopup="menu"
-					aria-expanded={colsOpen}
-					bind:this={colsBtnEl}
-					onclick={toggleColsMenu}
-				>
-					<Icon name="columns" />View
-				</button>
-			</div>
+			<label class="search">
+				<span class="visually-hidden">Search torrents</span>
+				<Icon name="search" />
+				<input type="search" placeholder="Search" title="Press / to search" bind:this={searchEl} bind:value={view.query} />
+			</label>
+			<select
+				aria-label="Status"
+				class:set={view.status !== 'all'}
+				bind:value={() => view.status, (v) => { view.status = v; clearSelection(); }}
+			>
+				{#each STATUSES as s (s.key)}
+					<option value={s.key}>{s.label}</option>
+				{/each}
+			</select>
+			<select
+				aria-label="Location"
+				class="place"
+				class:set={view.place !== ''}
+				bind:value={() => view.place, (v) => { view.place = v; clearSelection(); }}
+			>
+				<option value="">Any location</option>
+				{#each places as [dir, n] (dir)}
+					<option value={dir}>{dir} ({n})</option>
+				{/each}
+			</select>
+			<button class="btn" aria-haspopup="menu" aria-expanded={menu?.kind === 'view'} onclick={(e) => toggleViewMenu(e.currentTarget)}>
+				<Icon name="columns" />View
+			</button>
+			<p class="stage-note" role="status">{note}</p>
+			{#if stageAction}
+				<button class="btn go" onclick={stageAction.run}>{stageAction.label}</button>
+			{/if}
 		</div>
 
 		{#if !loaded}
@@ -870,11 +572,10 @@
 			<div class="empty">
 				{#if narrowed && staged.length > 0}
 					<h2>Nothing matches</h2>
-					<p>{plural(staged.length, 'torrent')} here, none with these filters.</p>
 					<button class="btn" onclick={clearFilters}>Clear filters</button>
 				{:else}
 					<h2>{EMPTY[view.stage].title}</h2>
-					<p>{EMPTY[view.stage].text}</p>
+					{#if EMPTY[view.stage].text}<p>{EMPTY[view.stage].text}</p>{/if}
 				{/if}
 			</div>
 		{:else}
@@ -883,7 +584,7 @@
 					<colgroup>
 						<col style="width: {prefs.nameWidth}px" />
 						{#each dataCols as col (col.key)}
-							<!-- Progress takes the slack; every other column keeps its width -->
+							<!-- Progress takes the slack -->
 							<col style={col.key === 'progress' ? undefined : `width: ${col.width}px`} />
 						{/each}
 						<col style="width: {ACTIONS_WIDTH}px" />
@@ -892,8 +593,6 @@
 						<tr>
 							<th scope="col" aria-sort={ariaSortOf(NAME_COL)}>
 								{@render sorter(NAME_COL)}
-								<!-- a focusable, adjustable separator is the ARIA-correct resize
-								     widget; the checker just doesn't model it -->
 								<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 								<span
 									class="col-resize"
@@ -997,28 +696,28 @@
 			{:else if col.key === 'size'}
 				<td class="num cell-size">{fmtBytes(t.sizeWhenDone)}</td>
 			{:else if col.key === 'rateDown'}
-				<td class="num" class:dim={t.rateDownload <= 0}>{fmtSpeed(t.rateDownload)}</td>
+				<td class="num">{t.rateDownload > 0 ? fmtSpeed(t.rateDownload) : ''}</td>
 			{:else if col.key === 'rateUp'}
-				<td class="num" class:dim={t.rateUpload <= 0}>{fmtSpeed(t.rateUpload)}</td>
+				<td class="num">{t.rateUpload > 0 ? fmtSpeed(t.rateUpload) : ''}</td>
 			{:else if col.key === 'ratio'}
 				<td class="num">{fmtRatio(t.uploadRatio)}</td>
 			{:else if col.key === 'seeded'}
-				<td class="num">{fmtDuration(t.secondsSeeding)}</td>
+				<td class="num">{t.secondsSeeding > 0 ? fmtDuration(t.secondsSeeding) : ''}</td>
 			{/if}
 		{/each}
 		<td class="cell-actions">
-			<button class="icon-btn quiet" title="Play the largest video" aria-label="Play the largest video" onclick={() => void quickPlay(t)}>
+			<button class="icon-btn quiet" title="Play the largest video" aria-label="Play the largest video" onclick={() => void playVideo(t.id)}>
 				<Icon name="watch" />
 			</button>
 			<button
 				class="icon-btn quiet"
 				title={stopped ? 'Resume' : 'Pause'}
 				aria-label={stopped ? 'Resume' : 'Pause'}
-				onclick={() => toggle(t)}
+				onclick={() => void store.act([t.id], stopped ? 'start' : 'stop')}
 			>
 				<Icon name={stopped ? 'play' : 'pause'} size={14} />
 			</button>
-			<button class="icon-btn more-btn" title="More actions" aria-label="More actions" aria-haspopup="menu" onclick={(e) => openRowMenu(e, t.id)}>
+			<button class="icon-btn" title="More actions" aria-label="More actions" aria-haspopup="menu" onclick={(e) => openMenuBelow(e.currentTarget, t.id)}>
 				<Icon name="more" />
 			</button>
 		</td>
@@ -1029,7 +728,30 @@
 	<div class="sel-bar band on-band" role="toolbar" aria-label="Actions for selected torrents">
 		<span class="sel-count" aria-live="polite">{selection.size.toLocaleString()} selected, {fmtBytes(picked.bytes)}</span>
 		<div class="sel-actions">
-			{@render actions(selectedIds, picked)}
+			{#if picked.canResume}
+				<button class="btn small" onclick={() => void store.act(selectedIds, 'start')}>Resume</button>
+			{/if}
+			{#if picked.canPause}
+				<button class="btn small" onclick={() => void store.act(selectedIds, 'stop')}>Pause</button>
+			{/if}
+			{#if picked.junk.length > 0}
+				<button class="btn small" class:go={picked.stage === 'clean'} onclick={() => openDialog('clean', picked.junk)}>Clean up…</button>
+			{/if}
+			{#if picked.stage === 'attention'}
+				<button class="btn small" onclick={() => openDialog('relocate', selectedIds)}>Set folder…</button>
+			{:else}
+				<button class="btn small" class:go={picked.stage === 'move'} onclick={() => openDialog('move', selectedIds)}>Move…</button>
+			{/if}
+			<button class="btn small" class:go={picked.stage === 'remove'} onclick={() => openDialog('remove', selectedIds)}>Remove…</button>
+			<button
+				class="icon-btn"
+				title="More actions"
+				aria-label="More actions"
+				aria-haspopup="menu"
+				onclick={(e) => openMenuBelow(e.currentTarget, selectedIds[0])}
+			>
+				<Icon name="more" />
+			</button>
 		</div>
 		<button class="icon-btn" title="Clear selection (Esc)" aria-label="Clear selection" onclick={clearSelection}>
 			<Icon name="close" />
@@ -1037,39 +759,19 @@
 	</div>
 {/if}
 
-{#if ctx}
-	{@const ids = ctxIds}
-	<div class="menu" role="menu" bind:this={ctxMenuEl} style="left: {ctx.x}px; top: {ctx.y}px">
-		{#if ctxSingle}
-			{@const t = ctxSingle}
-			<button class="menu-item" role="menuitem" onclick={() => void openDetail(t.id)}><Icon name="info" />Open details</button>
-			<button class="menu-item" role="menuitem" onclick={() => void quickPlay(t)}><Icon name="watch" />Play video</button>
-			<button class="menu-item" role="menuitem" onclick={() => void copyMagnet(t)}><Icon name="link" />Copy magnet link</button>
-			<div class="menu-sep" role="separator"></div>
-		{/if}
-		{#if ctxPicked.stopped > 0}
-			<button class="menu-item" role="menuitem" onclick={() => bulk(ids, 'start')}><Icon name="play" />Resume</button>
-		{/if}
-		{#if ctxPicked.stopped < ids.length}
-			<button class="menu-item" role="menuitem" onclick={() => bulk(ids, 'stop')}><Icon name="pause" />Pause</button>
-		{/if}
-		<button class="menu-item" role="menuitem" onclick={() => bulk(ids, 'verify')}><Icon name="verify" />Verify files</button>
-		{#if ctxPicked.owing > 0}
-			<button class="menu-item" role="menuitem" onclick={() => bulkHr(ids, 'exclude')}><Icon name="clock" />Skip seed time</button>
-		{/if}
-		{#if ctxPicked.excluded > 0}
-			<button class="menu-item" role="menuitem" onclick={() => bulkHr(ids, 'include')}><Icon name="clock" />Restore seed time</button>
-		{/if}
-		<div class="menu-sep" role="separator"></div>
-		{#if ctxPicked.junk.length > 0}
-			<button class="menu-item" role="menuitem" onclick={() => openDialog('clean', ctxPicked.junk)}><Icon name="trash" />Clean up…</button>
-		{/if}
-		<button class="menu-item" role="menuitem" onclick={() => openDialog(ctxPicked.next === 'attention' ? 'relocate' : 'move', ids)}>
-			<Icon name="folder" />{ctxPicked.next === 'attention' ? 'Set folder…' : 'Move…'}
-		</button>
-		<button class="menu-item danger" role="menuitem" onclick={() => openDialog('remove', ids)}><Icon name="close" />Remove…</button>
-	</div>
-{/if}
+{#snippet item(icon: IconName, label: string, run: () => void, danger = false)}
+	<button
+		class="menu-item"
+		class:danger
+		role="menuitem"
+		onclick={() => {
+			run(); // first: it reads its torrents from the open menu
+			menu = null;
+		}}
+	>
+		<Icon name={icon} />{label}
+	</button>
+{/snippet}
 
 {#snippet option(role: 'menuitemcheckbox' | 'menuitemradio', checked: boolean, label: string, run: () => void)}
 	<button class="menu-item" {role} aria-checked={checked} onclick={run}>
@@ -1078,21 +780,42 @@
 	</button>
 {/snippet}
 
-{#if colsOpen}
-	<div class="menu" role="menu" aria-label="View options" bind:this={colsMenuEl} style="left: {colsPos.x}px; top: {colsPos.y}px">
-		<div class="menu-title">Group by</div>
-		{@render option('menuitemradio', grouping.groupBy === 'none', 'Nothing', () => (grouping = { ...grouping, groupBy: 'none' }))}
-		{@render option('menuitemradio', grouping.groupBy === 'location', 'Location', () => (grouping = { ...grouping, groupBy: 'location' }))}
-		<div class="menu-sep" role="separator"></div>
-		<div class="menu-title">Columns</div>
-		{#each COLUMNS.filter((c) => c.hideable) as col (col.key)}
-			{@render option('menuitemcheckbox', !prefs.hidden.includes(col.key), col.menuLabel, () => toggleColumn(col.key))}
-		{/each}
-		{#if prefs.hidden.length > 0}
+{#if menu}
+	<Menu x={menu.x} y={menu.y} opener={menu.opener} label={menu.kind === 'row' ? 'Torrent actions' : 'View'} onclose={() => (menu = null)}>
+		{#if menu.kind === 'row'}
+			{@const ids = menu.ids}
+			{@const sum = summarize(ids)}
+			{@const only = ids.length === 1 ? store.byId(ids[0]) : undefined}
+			{#if only}
+				{@render item('info', 'Open details', () => void goto(`/torrent/${only.id}`))}
+				{@render item('watch', 'Play video', () => void playVideo(only.id))}
+				{@render item('link', 'Copy magnet link', () => void copyMagnet(only))}
+				<div class="menu-sep" role="separator"></div>
+			{/if}
+			{#if sum.canResume}{@render item('play', 'Resume', () => void store.act(ids, 'start'))}{/if}
+			{#if sum.canPause}{@render item('pause', 'Pause', () => void store.act(ids, 'stop'))}{/if}
+			{@render item('verify', 'Verify files', () => void store.act(ids, 'verify'))}
+			{#if sum.owing}{@render item('clock', 'Skip seed time', () => void store.setHr(ids, 'exclude'))}{/if}
+			{#if sum.skipped}{@render item('clock', 'Restore seed time', () => void store.setHr(ids, 'include'))}{/if}
 			<div class="menu-sep" role="separator"></div>
-			<button class="menu-item" role="menuitem" onclick={showAllColumns}><span class="check"></span>Show all</button>
+			{#if sum.junk.length > 0}{@render item('trash', 'Clean up…', () => openDialog('clean', sum.junk))}{/if}
+			{#if sum.stage === 'attention'}
+				{@render item('folder', 'Set folder…', () => openDialog('relocate', ids))}
+			{:else}
+				{@render item('folder', 'Move…', () => openDialog('move', ids))}
+			{/if}
+			{@render item('close', 'Remove…', () => openDialog('remove', ids), true)}
+		{:else}
+			<div class="menu-title">Group by</div>
+			{@render option('menuitemradio', grouping.groupBy === 'none', 'Nothing', () => (grouping = { ...grouping, groupBy: 'none' }))}
+			{@render option('menuitemradio', grouping.groupBy === 'location', 'Location', () => (grouping = { ...grouping, groupBy: 'location' }))}
+			<div class="menu-sep" role="separator"></div>
+			<div class="menu-title">Columns</div>
+			{#each COLUMNS.filter((c) => c.hideable) as col (col.key)}
+				{@render option('menuitemcheckbox', !prefs.hidden.includes(col.key), col.menuLabel, () => toggleColumn(col.key))}
+			{/each}
 		{/if}
-	</div>
+	</Menu>
 {/if}
 
 {#if dialog}
@@ -1114,46 +837,20 @@
 		flex-direction: column;
 	}
 
-	/* ---------- brief + filters ---------- */
-
 	.tools {
 		flex: none;
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
-		gap: 12px 28px;
-		padding: 14px var(--gutter) 12px;
-	}
-
-	.brief {
-		flex: 1 1 440px;
-		display: flex;
-		align-items: center;
-		gap: 24px;
-		min-height: 42px;
-	}
-
-	h1 {
-		font-size: 17px;
-		font-weight: 600;
-		letter-spacing: -0.01em;
-		line-height: 1.3;
-	}
-
-	.brief p {
-		margin-top: 1px;
-		color: var(--ink-2);
-		text-wrap: pretty;
-	}
-
-	.brief .btn {
-		flex: none;
-	}
-
-	.filters {
-		display: flex;
-		flex-wrap: wrap;
 		gap: 8px;
+		padding: 12px var(--gutter);
+	}
+
+	.stage-note {
+		flex: 1 1 200px;
+		margin-inline: 8px;
+		color: var(--ink-2);
+		text-align: right;
 	}
 
 	.search {
@@ -1183,8 +880,6 @@
 		border-color: var(--blue);
 		color: var(--blue);
 	}
-
-	/* ---------- table ---------- */
 
 	.scroller {
 		flex: 1;
@@ -1434,15 +1129,6 @@
 		user-select: none;
 	}
 
-	/* ---------- loading ---------- */
-
-	.ghost {
-		width: 260px;
-		height: 20px;
-		border-radius: 6px;
-		background: var(--raise);
-	}
-
 	.skeleton {
 		border-top: 1px solid var(--line);
 	}
@@ -1459,11 +1145,9 @@
 		content: '';
 		width: var(--w);
 		height: 10px;
-		border-radius: 5px;
+		border-radius: var(--r-s);
 		background: var(--raise);
 	}
-
-	/* ---------- selection bar ---------- */
 
 	.sel-bar {
 		display: flex;
@@ -1485,10 +1169,6 @@
 		gap: 6px;
 	}
 
-	.sel-sep {
-		width: 10px;
-	}
-
 	.check {
 		display: grid;
 		place-items: center;
@@ -1498,22 +1178,14 @@
 	/* ---------- narrow: a row becomes two lines, the header goes away ---------- */
 
 	@media (max-width: 720px) {
-		.tools {
-			gap: 10px;
-			padding-block: 12px 10px;
-		}
-
-		.brief {
+		.stage-note {
 			flex-basis: 100%;
-			gap: 12px;
+			margin: 0;
+			text-align: left;
 		}
 
-		.brief > div {
-			flex: 1;
-		}
-
-		.filters {
-			flex: 1;
+		.stage-note:empty {
+			display: none;
 		}
 
 		.search {
@@ -1524,7 +1196,7 @@
 			width: 100%;
 		}
 
-		.filters select {
+		.tools select {
 			flex: 1 1 0;
 			width: auto;
 			min-width: 0;

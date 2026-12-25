@@ -2,13 +2,16 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import ConnectionNotice from '$lib/components/ConnectionNotice.svelte';
+	import { messageOf } from '$lib/api';
 	import CleanDialog from '$lib/components/CleanDialog.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import MoveDialog from '$lib/components/MoveDialog.svelte';
 	import RemoveDialog from '$lib/components/RemoveDialog.svelte';
 	import Track from '$lib/components/Track.svelte';
-	import { fmtBytes, fmtDate, fmtDay, fmtDuration, fmtHours, fmtRatio, fmtSpeed, plural } from '$lib/format';
+	import { fmtBytes, fmtDate, fmtDay, fmtDuration, fmtRatio, fmtSpeed } from '$lib/format';
+	import { hrRuleHint } from '$lib/hr';
 	import { isPlayableMedia } from '$lib/media';
+	import { withoutFolder } from '$lib/path';
 	import { isStopped, standing } from '$lib/pipeline';
 	import { statusInfo } from '$lib/status';
 	import { store } from '$lib/stores/torrents.svelte';
@@ -30,8 +33,7 @@
 		return () => store.watchDetail(null);
 	});
 
-	// when the torrent disappears (removed here or elsewhere) after at least one
-	// successful state fetch, go back to the list
+	// removed, here or elsewhere
 	$effect(() => {
 		if (store.lastUpdated > 0 && store.connected && !summary && !detail) void goto('/');
 	});
@@ -41,13 +43,11 @@
 	let scan = $state.raw<CleanupScanResult | null>(null);
 	let scanError = $state('');
 
-	/** Changes whenever the deselected set does, and with nothing else. */
 	const deselected = $derived(
 		stats.flatMap((s, i) => (s.wanted === false ? [i] : [])).join(',')
 	);
 	const onDisk = $derived(new Map((scan?.junk ?? []).map((j) => [j.index, j])));
 
-	// reading the disk is free of side effects, so do it without being asked
 	$effect(() => {
 		void store.junk[id]?.bytes; // a finished cleanup changes this
 		if (deselected) void rescan(id);
@@ -55,49 +55,37 @@
 	});
 
 	async function rescan(forId: number) {
-		const r = await store.scan(forId);
-		if (forId !== id) return;
-		scanError = 'error' in r ? r.error : '';
-		scan = 'error' in r ? null : r;
+		try {
+			const result = await store.scan(forId);
+			if (forId === id) scan = result;
+			scanError = '';
+		} catch (e) {
+			scan = null;
+			scanError = messageOf(e);
+		}
 	}
 
 	async function setCleanup(on: boolean) {
-		if (torrent && (await store.setLocation(torrent.downloadDir, on))) await rescan(id);
-	}
-
-	async function setWanted(index: number, wanted: boolean) {
-		await store.act(id, { action: 'set-files', indices: [index], wanted });
+		if (torrent && (await store.setCleanup(torrent.downloadDir, on))) await rescan(id);
 	}
 
 	// ---------- the next step ----------
 
 	const stopped = $derived(torrent ? isStopped(torrent) : false);
 
-	const why = $derived.by(() => {
+	/** Only what the track above can't say. */
+	const hint = $derived.by(() => {
 		if (!torrent || !pipeline) return '';
-		const hr = pipeline.hr;
-		switch (pipeline.stage) {
-			case 'attention':
-				return 'If the drive is unplugged, reconnect it and resume. If the files moved, set their new folder.';
-			case 'download':
-				return `${fmtBytes(torrent.leftUntilDone)} left to fetch.`;
-			case 'seed':
-				return `${fmtBytes(torrent.sizeWhenDone)} has to seed for ${fmtHours(hr.required)}. Time only counts while seeding.`;
-			case 'clean':
-				return 'You deselected these files, but they still take up space.';
-			case 'move':
-				return hr.excluded
-					? 'You skipped its seed time, and nothing is left to clean.'
-					: 'Its seed time is done, and nothing is left to clean.';
-			case 'remove':
-				return 'Transmission no longer needs this one. Removing it keeps the files.';
-		}
+		if (pipeline.stage === 'attention')
+			return 'Drive unplugged? Reconnect it and resume. Files moved? Set their folder.';
+		if (pipeline.stage === 'download') return `${fmtBytes(torrent.leftUntilDone)} left`;
+		if (pipeline.stage === 'seed') return hrRuleHint();
+		return '';
 	});
 
 	const fileRows = $derived.by(() => {
-		const nested = files.length > 1 && files.some((f) => f.name.includes('/'));
 		return files.map((f, i) => {
-			const path = nested ? f.name.split('/').slice(1).join('/') || f.name : f.name;
+			const path = withoutFolder(f.name, torrent?.name ?? '');
 			const cut = path.lastIndexOf('/') + 1;
 			const done = stats[i]?.bytesCompleted ?? f.bytesCompleted;
 			return {
@@ -140,8 +128,8 @@
 	<div class="sheet">
 		<section class="next">
 			<div>
-				<h2 class:bad={pipeline.stage === 'attention'}>{standing(torrent, pipeline)}</h2>
-				<p class="dim">{why}</p>
+				<h2 class:bad={pipeline.stage === 'attention'} title={torrent.errorString || undefined}>{standing(torrent, pipeline)}</h2>
+				{#if hint}<p class="dim">{hint}</p>{/if}
 			</div>
 			<div class="actions">
 				{#if pipeline.stage === 'clean'}
@@ -150,11 +138,11 @@
 				<button
 					class="btn"
 					class:primary={stopped && (pipeline.stage === 'download' || pipeline.stage === 'seed')}
-					onclick={() => void store.act(id, { action: stopped ? 'start' : 'stop' })}
+					onclick={() => void store.act([id], stopped ? 'start' : 'stop')}
 				>
 					<Icon name={stopped ? 'play' : 'pause'} size={14} />{stopped ? 'Resume' : 'Pause'}
 				</button>
-				<button class="btn" onclick={() => void store.act(id, { action: 'verify' })}>Verify files</button>
+				<button class="btn" onclick={() => void store.act([id], 'verify')}>Verify files</button>
 				{#if pipeline.stage === 'attention'}
 					<button class="btn" onclick={() => (dialog = 'relocate')}>Set folder…</button>
 				{:else}
@@ -166,8 +154,8 @@
 			</div>
 		</section>
 
-		{#if torrent.error !== 0}
-			<p class="note error">Transmission says: {torrent.errorString}</p>
+		{#if torrent.error !== 0 && pipeline.stage !== 'attention'}
+			<p class="note error">Tracker: {torrent.errorString}</p>
 		{/if}
 
 		<div class="columns">
@@ -175,12 +163,7 @@
 				<div class="section-head">
 					<h2>Files</h2>
 					{#if fileRows.length > 0}
-						<span class="dim">
-							{wantedCount} of {plural(fileRows.length, 'file')} selected.
-							{#if fileRows.length > 1}
-								{torrent.percentDone < 1 ? 'Uncheck one to stop downloading it.' : 'Uncheck one to clean it up.'}
-							{/if}
-						</span>
+						<span class="dim">{wantedCount} of {fileRows.length} selected</span>
 					{/if}
 					{#if pipeline.junkBytes > 0 && pipeline.stage !== 'clean'}
 						<button class="btn small" onclick={() => (dialog = 'clean')}>Clean up {fmtBytes(pipeline.junkBytes)}…</button>
@@ -189,21 +172,21 @@
 
 				{#if scan && !scan.mapped}
 					<p class="note">
-						txdl can’t check the deselected files: it doesn’t see <code>{scan.downloadDir}</code>. Add a
+						txdl can’t see <code>{scan.downloadDir}</code>. Add a
 						folder covering it to <code>HOST_DOWNLOAD_ROOTS</code> in <code>.env</code>, mount it at the
 						same path in docker-compose.yml, then restart.
 					</p>
 				{:else if scan && !scan.enabled}
 					<div class="note gate">
-						<span>Cleanup is off for <code>{scan.downloadDir}</code>. Turning it on lets txdl delete deselected files there.</span>
+						<span>Cleanup is off for <code>{scan.downloadDir}</code>. Allow txdl to delete unchecked files there?</span>
 						<button class="btn small" onclick={() => void setCleanup(true)}>Turn on</button>
 					</div>
 				{:else if scanError}
-					<p class="note error">Couldn’t check the disk for deselected files: {scanError}</p>
+					<p class="note error">Couldn’t check the disk: {scanError}</p>
 				{/if}
 
 				{#if fileRows.length === 0}
-					<p class="dim">{detail ? 'No file list yet. Magnet links fetch it first.' : 'Loading files…'}</p>
+					<p class="dim">{detail ? 'No file list yet. A magnet link fetches it first.' : 'Loading files…'}</p>
 				{:else}
 					<table class="data-table">
 						<thead>
@@ -222,7 +205,7 @@
 										<input
 											type="checkbox"
 											checked={row.wanted}
-											onchange={(e) => void setWanted(row.i, e.currentTarget.checked)}
+											onchange={(e) => void store.setWanted(id, row.i, e.currentTarget.checked)}
 											aria-label="Download {row.path}"
 										/>
 									</td>

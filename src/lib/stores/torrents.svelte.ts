@@ -1,8 +1,11 @@
+import { messageOf, request } from '$lib/api';
+import { isInside } from '$lib/path';
 import { pipelineOf, type Pipeline } from '$lib/pipeline';
 import type {
 	ClientConfig,
 	CleanupDeleteResult,
 	CleanupFailure,
+	CleanupScanResult,
 	SessionInfo,
 	Torrent
 } from '$lib/types';
@@ -98,7 +101,7 @@ class TorrentStore {
 				this.error = 'txdl’s own server isn’t answering.';
 				wait = LOST_MS;
 			} else {
-				this.error = e instanceof Error ? e.message : String(e);
+				this.error = messageOf(e);
 			}
 			this.connected = false;
 			this.nextTry = Date.now() + wait;
@@ -121,32 +124,27 @@ class TorrentStore {
 	refreshDetail = async (id: number) => {
 		try {
 			const res = await fetch(`/api/torrents/${id}`);
-			if (res.status === 404) {
-				if (this.#detailId === id) this.detail = null;
-				return;
-			}
-			const body = await res.json();
-			if (res.ok && this.#detailId === id) this.detail = body.torrent;
+			const body = res.ok ? await res.json() : null;
+			if (this.#detailId !== id) return;
+			if (res.ok) this.detail = body.torrent;
+			else if (res.status === 404) this.detail = null;
 		} catch {
-			// transient — the next poll retries
+			// the next poll retries
 		}
 	};
 
-	/** Junk indicators for the list rows (server-side sweep, cached there —
-	 *  independent of the 2s poll). */
+	/** Junk per torrent, from the server's disk sweep. Not part of the 2 s poll. */
 	refreshJunk = async () => {
 		if (this.#junkInFlight) return;
 		this.#junkInFlight = true;
 		try {
-			const res = await fetch('/api/junk');
-			const body = await res.json();
-			if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
-			const junk: Record<number, { bytes: number; count: number }> = {};
-			for (const e of body.entries ?? []) junk[e.id] = { bytes: e.bytes, count: e.count };
-			this.junk = junk;
+			const { entries } = await request<{ entries: { id: number; bytes: number; count: number }[] }>(
+				'/api/junk'
+			);
+			this.junk = Object.fromEntries(entries.map(({ id, bytes, count }) => [id, { bytes, count }]));
 			this.#junkLoaded = true;
 		} catch {
-			// auxiliary signal — keep the last badges on transient failures
+			// keep the last figures
 		} finally {
 			this.#junkInFlight = false;
 		}
@@ -189,149 +187,94 @@ class TorrentStore {
 		);
 	};
 
-	act = async (id: number, body: Record<string, unknown>): Promise<boolean> => {
+	/** Sends a change and shows how it went. Null when it failed. */
+	#change = async <T extends { message: string }>(
+		url: string,
+		method: string,
+		body?: unknown
+	): Promise<T | null> => {
 		try {
-			const res = await fetch(`/api/torrents/${id}/action`, {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify(body)
-			});
-			const json = await res.json().catch(() => null);
-			if (!res.ok) throw new Error(json?.error ?? `HTTP ${res.status}`);
-			this.setFlash(json?.message ?? 'Done');
-			await this.refresh();
-			if (body.action === 'set-files') void this.refreshJunk(); // deselection changed the junk set
-			return true;
+			const json = await request<T>(url, method, body);
+			this.setFlash(json.message);
+			return json;
 		} catch (e) {
-			this.setFlash(e instanceof Error ? e.message : String(e), 'error');
-			return false;
+			this.setFlash(messageOf(e), 'error');
+			return null;
 		}
 	};
 
-	add = async (url: string): Promise<boolean> => {
-		try {
-			const res = await fetch('/api/torrents/add', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ url })
-			});
-			const json = await res.json().catch(() => null);
-			if (!res.ok) throw new Error(json?.error ?? `HTTP ${res.status}`);
-			this.setFlash(json?.message ?? 'Added');
-			await this.refresh();
-			return true;
-		} catch (e) {
-			this.setFlash(e instanceof Error ? e.message : String(e), 'error');
-			return false;
-		}
+	/** start, stop, verify, move or remove. */
+	act = async (ids: number[], action: string, options: Record<string, unknown> = {}) => {
+		const done = await this.#change('/api/torrents/action', 'POST', { ...options, action, ids });
+		if (done) await this.refresh();
+		return done !== null;
 	};
 
-	/** Read-only junk scan, for one torrent; the caller shows the result. */
-	scan = async (id: number): Promise<CleanupDeleteResult | { error: string }> =>
-		this.#cleanupRequest(id, 'scan');
+	add = async (url: string) => {
+		const done = await this.#change('/api/torrents/add', 'POST', { url });
+		if (done) await this.refresh();
+		return done !== null;
+	};
 
-	/** Delete junk from several torrents, one after another. Each request goes
-	 *  through the same server guards as a single cleanup. */
-	cleanupMany = async (
-		ids: number[],
-		onProgress: (done: number) => void
-	): Promise<{ deleted: number; freed: number; failed: CleanupFailure[] }> => {
+	/** The checkbox or card already shows the result, so only a failure speaks. */
+	setWanted = async (id: number, index: number, wanted: boolean) => {
+		try {
+			await request(`/api/torrents/${id}/files`, 'POST', { indices: [index], wanted });
+		} catch (e) {
+			this.setFlash(messageOf(e), 'error');
+			return false;
+		}
+		void this.refresh();
+		void this.refreshJunk();
+		return true;
+	};
+
+	/** Skip or restore the seed-time rule for these torrents. */
+	setHr = async (ids: number[], op: 'exclude' | 'include') => {
+		const done = await this.#change<{ message: string; excluded: number[] }>('/api/hr', 'POST', {
+			ids,
+			op
+		});
+		if (done) this.hrExcluded = done.excluded;
+	};
+
+	/** Allow or forbid deleting junk below a folder. */
+	setCleanup = async (path: string, on: boolean) => {
+		const done = on
+			? await this.#change<{ message: string; enabled: string[] }>('/api/locations', 'POST', { path })
+			: await this.#change<{ message: string; enabled: string[] }>(
+					`/api/locations?path=${encodeURIComponent(path)}`,
+					'DELETE'
+				);
+		if (!done) return false;
+		this.locations = done.enabled;
+		void this.refreshJunk();
+		return true;
+	};
+
+	canClean = (dir: string) => this.locations.some((root) => isInside(dir, root));
+
+	scan = (id: number) =>
+		request<CleanupScanResult>(`/api/torrents/${id}/cleanup`, 'POST', { mode: 'scan' });
+
+	/** One request per torrent, so each passes the server's checks on fresh data. */
+	clean = async (ids: number[], onProgress: (done: number) => void) => {
 		const total = { deleted: 0, freed: 0, failed: [] as CleanupFailure[] };
 		for (const [i, id] of ids.entries()) {
-			const r = await this.#cleanupRequest(id, 'delete');
-			if ('error' in r) {
-				total.failed.push({ name: this.byId(id)?.name ?? `Torrent ${id}`, error: r.error });
-			} else {
+			try {
+				const r = await request<CleanupDeleteResult>(`/api/torrents/${id}/cleanup`, 'POST', {
+					mode: 'delete'
+				});
 				total.deleted += r.deleted;
 				total.freed += r.freed;
 				total.failed.push(...r.failed);
+			} catch (e) {
+				total.failed.push({ name: this.byId(id)?.name ?? `Torrent ${id}`, error: messageOf(e) });
 			}
 			onProgress(i + 1);
 		}
 		await Promise.all([this.refresh(), this.refreshJunk()]);
 		return total;
-	};
-
-	#cleanupRequest = async (
-		id: number,
-		mode: 'scan' | 'delete'
-	): Promise<CleanupDeleteResult | { error: string }> => {
-		try {
-			const res = await fetch(`/api/torrents/${id}/cleanup`, {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ mode })
-			});
-			const json = await res.json();
-			if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
-			return json;
-		} catch (e) {
-			return { error: e instanceof Error ? e.message : String(e) };
-		}
-	};
-
-	/** Bulk action on several torrents at once (list multi-select). */
-	actMany = async (ids: number[], body: Record<string, unknown>): Promise<boolean> => {
-		if (ids.length === 0) return false;
-		try {
-			const res = await fetch('/api/torrents/action', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ ...body, ids })
-			});
-			const json = await res.json().catch(() => null);
-			if (!res.ok) throw new Error(json?.error ?? `HTTP ${res.status}`);
-			this.setFlash(json?.message ?? 'Done');
-			await this.refresh();
-			return true;
-		} catch (e) {
-			this.setFlash(e instanceof Error ? e.message : String(e), 'error');
-			return false;
-		}
-	};
-
-	/** Manually remove from / restore to the HR group (persisted server-side). */
-	setHr = async (ids: number[], op: 'exclude' | 'include'): Promise<boolean> => {
-		if (ids.length === 0) return false;
-		try {
-			const res = await fetch('/api/hr', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ ids, op })
-			});
-			const json = await res.json().catch(() => null);
-			if (!res.ok) throw new Error(json?.error ?? `HTTP ${res.status}`);
-			if (Array.isArray(json?.excluded)) this.hrExcluded = json.excluded;
-			this.setFlash(json?.message ?? 'Done');
-			return true;
-		} catch (e) {
-			this.setFlash(e instanceof Error ? e.message : String(e), 'error');
-			return false;
-		}
-	};
-
-	/** Enable/disable a download location for junk cleanup (persisted server-side). */
-	setLocation = async (path: string, on: boolean): Promise<boolean> => {
-		try {
-			const res = on
-				? await fetch('/api/locations', {
-						method: 'POST',
-						headers: { 'content-type': 'application/json' },
-						body: JSON.stringify({ path })
-					})
-				: await fetch(`/api/locations?path=${encodeURIComponent(path)}`, { method: 'DELETE' });
-			const json = await res.json().catch(() => null);
-			if (!res.ok) throw new Error(json?.error ?? `HTTP ${res.status}`);
-			if (Array.isArray(json?.enabled)) {
-				this.locations = json.enabled;
-				void this.refreshJunk(); // enabling a location can surface new junk
-			}
-			this.setFlash(json?.message ?? 'Done');
-			return true;
-		} catch (e) {
-			this.setFlash(e instanceof Error ? e.message : String(e), 'error');
-			return false;
-		}
 	};
 
 	byId = (id: number): Torrent | undefined => this.torrents.find((t) => t.id === id);

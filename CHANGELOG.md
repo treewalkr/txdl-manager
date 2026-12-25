@@ -5,27 +5,24 @@ Notable changes. Versions are git tags — `git tag` lists them, `git describe -
 ## Unreleased
 
 ### Changed
-- Redesigned around the pipeline. The header is now the line itself: Download → Seed → Clean → Move → Remove, with counts and sizes, and doubles as the list's navigation. Each stage states what it holds and offers its one action.
-- One five-step track shows where a torrent stands, in the list and on its page. It replaces the progress gauge and the HR, ready and junk badges.
-- The torrent page leads with the next step, and checks the disk for deselected files on its own.
-- New look with light and dark themes that follow the system until you pick one. Works down to phone width.
-- Media review says "Reject" where it said "Remove", which now only means removing a torrent from Transmission.
-- The Junk and HR filters became the Clean and Seed stages. A location filter joins search and status.
+- Redesigned around the pipeline: Download → Seed → Clean → Move → Remove is the header, the list's navigation, and a five-step track on every torrent. It replaces the progress gauge and the HR, ready and junk badges.
+- New look, light and dark, following the system. Works at phone width.
+- Review says "Reject" where it said "Remove".
+- The Junk and HR filters became the Clean and Seed stages. Torrents can also be filtered by location.
 
 ### Added
-- Clean up many torrents at once. The dialog rescans the disk and lists every file before anything is deleted.
+- Clean up many torrents at once. The dialog rescans the disk and lists every file first.
 - "Set folder…" for torrents whose files moved.
-- Going back from a torrent keeps the stage, filters and scroll position. `/` focuses search.
-- When Transmission drops out, the last known list stays visible, marked with its time.
-- "Transmission is busy" is its own state, apart from "Can't reach Transmission", with a countdown to the next try. A change that times out says it may still go through later.
+- The list keeps its stage, filters and scroll position when you come back to it. `/` focuses search.
+- When Transmission is busy or gone, the last list stays visible with a countdown to the next try.
 
 ### Fixed
-- Torrents whose files are missing no longer count as ready to archive; they have their own "Needs attention" stop.
+- Torrents with missing files no longer count as ready; they are under "Needs attention".
 - A tracker error no longer makes a seeding torrent look paused.
-- The list keeps updating after the tab was in the background; polling used to stop until a reload.
-- A busy Transmission is no longer flooded with retries: all tabs share one request, and the waits grow to a minute. Before, abandoned requests could fill its connection queue.
-- Junk figures load after an outage too, so torrents with junk no longer show as ready to move.
-- `bun run dev:mock` no longer writes to the live app's state in `.data`.
+- The list keeps updating after its tab was in the background.
+- A busy Transmission is no longer flooded with retries.
+- Junk figures load after an outage too.
+- `bun run dev:mock` no longer writes to the live app's state.
 
 ## [0.4.1] — 2026-10-21
 

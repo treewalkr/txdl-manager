@@ -137,7 +137,7 @@ export async function deleteFiles(detail: Torrent, indices: number[]): Promise<F
 		const file = files[index];
 		if (!file) continue;
 		if (stats[index]?.wanted !== false) {
-			result.failed.push({ name: file.name, error: 'file is selected again — skipped' });
+			result.failed.push({ name: file.name, error: 'selected again, so it was kept' });
 			continue;
 		}
 		try {

@@ -121,11 +121,8 @@ export class TransmissionClient {
 						true
 					);
 				}
-				const reason = e instanceof Error ? e.message : String(e);
 				throw new TransmissionError(
-					`Cannot reach Transmission RPC at ${url} (${reason}). Is Transmission running and is the RPC reachable from ${
-						import.meta.env.SSR ? 'the server' : 'the client'
-					}?`
+					`Can’t reach Transmission at ${url}: ${e instanceof Error ? e.message : e}`
 				);
 			}
 
@@ -135,7 +132,7 @@ export class TransmissionClient {
 					this.#sessionId = id;
 					continue; // retry once with the fresh session id
 				}
-				throw new TransmissionError('RPC returned 409 without a session id header');
+				throw new TransmissionError('Transmission sent no session id');
 			}
 
 			const body = (await res.json().catch(() => null)) as
@@ -143,17 +140,17 @@ export class TransmissionClient {
 				| null;
 			if (res.status === 401) {
 				throw new TransmissionError(
-					'Transmission rejected the credentials (HTTP 401). If RPC authentication is enabled, set TRANSMISSION_RPC_USERNAME / TRANSMISSION_RPC_PASSWORD.'
+					'Transmission wants a login (HTTP 401). Set TRANSMISSION_RPC_USERNAME and TRANSMISSION_RPC_PASSWORD.'
 				);
 			}
 			if (!body || body.result !== 'success') {
 				throw new TransmissionError(
-					`RPC "${method}" failed: ${body?.result ?? `HTTP ${res.status}`}`
+					`Transmission refused ${method}: ${body?.result ?? `HTTP ${res.status}`}`
 				);
 			}
 			return body.arguments as T;
 		}
-		throw new TransmissionError('Could not establish a Transmission RPC session after retry');
+		throw new TransmissionError('Transmission keeps changing its session id');
 	}
 }
 

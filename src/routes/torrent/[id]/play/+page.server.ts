@@ -13,7 +13,7 @@ import {
 } from '$lib/server/streaming';
 import { getTorrentDetail } from '$lib/server/transmission';
 
-// Playback problems render as an in-page terminal pane, not an error page, so
+// Playback problems render as an on the page, not an error page, so
 // every branch returns the same shape (null fields on failure).
 export const load: PageServerLoad = async ({ params, url }) => {
 	const id = Number(params.id);
@@ -33,16 +33,16 @@ export const load: PageServerLoad = async ({ params, url }) => {
 	});
 
 	if (!Number.isInteger(id) || id < 0 || !Number.isInteger(index) || index < 0) {
-		return failed('Invalid torrent or file reference.');
+		return failed('There is no such file.');
 	}
 
 	let detail = null;
 	try {
 		detail = await getTorrentDetail(id);
 	} catch {
-		return failed('Transmission is unreachable right now.');
+		return failed('Transmission isn’t answering.');
 	}
-	if (!detail) return failed('Torrent not found — it may have been removed.');
+	if (!detail) return failed('This torrent is gone from Transmission.');
 
 	try {
 		const { file, path } = await resolveStreamFile(detail, index);

@@ -26,7 +26,7 @@
 
 	async function confirm() {
 		busy = true;
-		const ok = await store.actMany(ids, { action: 'remove', deleteData: files === 'delete' });
+		const ok = await store.act(ids, 'remove', { deleteData: files === 'delete' });
 		busy = false;
 		if (!ok) return;
 		onclose();

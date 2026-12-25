@@ -20,10 +20,8 @@
 <Modal title="Add a torrent" {onclose} {busy}>
 	<form id="add-form" onsubmit={submit}>
 		<label for="add-url">Magnet link or .torrent URL</label>
-		<!-- the dialog exists to fill this one field -->
 		<!-- svelte-ignore a11y_autofocus -->
 		<input id="add-url" type="text" placeholder="magnet:?xt=urn:btih:…" autocomplete="off" spellcheck="false" autofocus bind:value={url} />
-		<p class="dim">Transmission fetches it and saves to its default folder.</p>
 	</form>
 	{#snippet footer()}
 		<button class="btn" onclick={onclose} disabled={busy}>Cancel</button>

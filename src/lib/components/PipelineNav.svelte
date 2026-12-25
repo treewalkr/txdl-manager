@@ -4,8 +4,7 @@
 	import { STEPS, inStage, isStopped, type StageFilter, type StepKey } from '$lib/pipeline';
 	import { store } from '$lib/stores/torrents.svelte';
 
-	// The line at library scale, and the list's navigation: five stops in the
-	// order torrents travel them, with everything that fell off kept apart.
+	// The five stops, as the list's navigation. Errors sit apart.
 	let { active, onselect }: { active: StageFilter; onselect: (stage: StageFilter) => void } =
 		$props();
 
@@ -13,10 +12,9 @@
 		count: number;
 		bytes: number;
 		stopped: number;
-		moving: boolean;
 	}
 
-	const blank = (): Stop => ({ count: 0, bytes: 0, stopped: 0, moving: false });
+	const blank = (): Stop => ({ count: 0, bytes: 0, stopped: 0 });
 
 	const totals = $derived.by(() => {
 		const m: Record<StageFilter, Stop> = {
@@ -37,7 +35,6 @@
 				s.count++;
 				s.bytes += key === 'clean' ? p.junkBytes : t.sizeWhenDone;
 				if (isStopped(t)) s.stopped++;
-				if (key === 'download' ? t.rateDownload > 0 : t.rateUpload > 0) s.moving = true;
 			}
 		}
 		return m;
@@ -47,10 +44,7 @@
 
 	function fact(key: StepKey): string {
 		const s = totals[key];
-		if (!ready) return '';
-		if (s.count === 0) {
-			return { download: 'Nothing left', seed: 'Nothing owed', clean: 'No junk', move: 'Nothing waiting', remove: 'Nothing archived' }[key];
-		}
+		if (s.count === 0) return '';
 		const running = s.count - s.stopped;
 		switch (key) {
 			case 'download':
@@ -62,7 +56,7 @@
 			case 'clean':
 				return `${fmtBytes(s.bytes)} to free`;
 			default:
-				return `${fmtBytes(s.bytes)} ready`;
+				return fmtBytes(s.bytes);
 		}
 	}
 
@@ -73,7 +67,6 @@
 		return 'yours';
 	}
 
-	// the sheet reaches up behind the active stop; one element, so it slides
 	let navEl: HTMLElement | undefined = $state();
 	let width = $state(0);
 	let tab = $state({ x: 0, w: 0 });
@@ -97,20 +90,19 @@
 
 	<button class="stop side" aria-current={active === 'all'} onclick={(e) => pick('all', e)}>
 		<span class="head"><span class="label">All</span></span>
-		<span class="count">{ready ? totals.all.count.toLocaleString() : '–'}</span>
+		<span class="count">{ready ? totals.all.count.toLocaleString() : ''}</span>
 		<span class="fact">{ready ? fmtBytes(totals.all.bytes) : ''}</span>
 	</button>
 
 	{#each STEPS as step (step.key)}
 		<button
 			class="stop {tone(step.key)}"
-			class:moving={store.connected && totals[step.key].moving}
 			aria-current={active === step.key}
 			onclick={(e) => pick(step.key, e)}
 		>
 			<span class="head">
 				<span class="label">{step.label}</span>
-				<span class="count">{ready ? totals[step.key].count.toLocaleString() : '–'}</span>
+				<span class="count">{ready ? totals[step.key].count.toLocaleString() : ''}</span>
 			</span>
 			<span class="seg"></span>
 			<span class="fact">{fact(step.key)}</span>
@@ -125,7 +117,6 @@
 		>
 			<span class="head"><Icon name="warning" size={14} /><span class="label">Needs attention</span></span>
 			<span class="count">{totals.attention.count.toLocaleString()}</span>
-			<span class="fact">Stopped by errors</span>
 		</button>
 	{/if}
 </nav>
@@ -145,7 +136,7 @@
 		left: 0;
 		top: 4px;
 		bottom: 0;
-		border-radius: 10px 10px 0 0;
+		border-radius: var(--r-l) var(--r-l) 0 0;
 		background: var(--sheet);
 		transition:
 			transform 0.24s var(--ease),
@@ -163,7 +154,7 @@
 		gap: 0;
 		padding: 9px 12px 11px;
 		border: 0;
-		border-radius: 10px 10px 0 0;
+		border-radius: var(--r-l) var(--r-l) 0 0;
 		background: transparent;
 		color: var(--band-ink);
 		text-align: left;
@@ -266,29 +257,8 @@
 		background: var(--yellow);
 	}
 
-	/* bytes are actually flowing through this step */
-	.running.moving .seg::after {
-		content: '';
-		position: absolute;
-		inset: 0 auto 0 0;
-		width: 56px;
-		background: linear-gradient(90deg, transparent, var(--band), transparent);
-		opacity: 0.34;
-		animation: flow 2.8s linear infinite;
-	}
-
-	@keyframes flow {
-		from {
-			left: -56px;
-		}
-
-		to {
-			left: 100%;
-		}
-	}
-
 	.attention .head {
-		color: oklch(0.86 0.1 30);
+		color: var(--band-red);
 	}
 
 	.attention[aria-current='true'] .head {

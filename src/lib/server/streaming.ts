@@ -132,11 +132,6 @@ export async function ffmpegAvailable(): Promise<boolean> {
 }
 
 /** Test seam: forget cached tooling checks. */
-export function resetToolingCache(): void {
-	ffmpegOk = null;
-	probeCache.clear();
-}
-
 /* ---------- mode decision ---------- */
 
 /**
@@ -245,7 +240,7 @@ export interface StreamFile {
 export async function resolveStreamFile(detail: Torrent, index: number): Promise<StreamFile> {
 	const files = detail.files ?? [];
 	if (files.length === 0) {
-		throw new StreamError('this torrent has no file list yet — magnet metadata may still be downloading', 404);
+		throw new StreamError('No file list yet. A magnet link fetches it first.', 404);
 	}
 	const file = files[index];
 	if (!file) throw new StreamError(`no file #${index} in this torrent`, 404);
@@ -254,7 +249,7 @@ export async function resolveStreamFile(detail: Torrent, index: number): Promise
 	if (completed < file.length) {
 		const pct = file.length > 0 ? Math.floor((completed / file.length) * 100) : 0;
 		throw new StreamError(
-			`"${file.name}" is only ${pct}% downloaded — playback needs the complete file`,
+			`${pct}% downloaded. It can play once the whole file is here.`,
 			409
 		);
 	}

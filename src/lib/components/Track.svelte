@@ -2,8 +2,6 @@
 	import { STEPS, stepNote, type Pipeline } from '$lib/pipeline';
 	import type { Torrent } from '$lib/types';
 
-	// The line at torrent scale: small in a table row, or large with a name and
-	// a note under every step on the torrent's own page.
 	let {
 		pipeline,
 		torrent,
@@ -46,7 +44,6 @@
 		gap: 1px;
 	}
 
-	/* chevron segments: the line reads in one direction */
 	.seg {
 		--tip: 3px;
 		display: block;
@@ -75,7 +72,7 @@
 		--fill: var(--yellow);
 	}
 
-	/* stopped by an error: keep the shape, drop the claim of progress */
+	/* with the files missing, no progress can be claimed */
 	.broken .seg:not(.yours) {
 		--fill: var(--rest);
 	}

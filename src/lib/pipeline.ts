@@ -1,6 +1,7 @@
 import type { Torrent } from './types';
 import { hrInfo, type HrInfo } from './hr';
 import { fmtBytes, fmtClockIn, fmtDuration, fmtEta, fmtHours } from './format';
+import { isInside } from './path';
 import { hasLocalError, TR_STATUS } from './status';
 
 // The product is a pipeline: download → seed → clean → move → remove. This
@@ -53,14 +54,6 @@ export function isChecking(t: Pick<Torrent, 'status'>): boolean {
 	return t.status === TR_STATUS.CHECK || t.status === TR_STATUS.CHECK_WAIT;
 }
 
-/** Whether a download dir is the archive destination or sits inside it. */
-export function isArchived(downloadDir: string, destination: string): boolean {
-	const root = destination.trim().replace(/\/+$/, '');
-	if (!root) return false;
-	const dir = downloadDir.replace(/\/+$/, '');
-	return dir === root || dir.startsWith(`${root}/`);
-}
-
 export interface PipelineContext {
 	/** Manually removed from the HR group. */
 	hrExcluded: boolean;
@@ -73,7 +66,7 @@ export interface PipelineContext {
 export function pipelineOf(t: Torrent, ctx: PipelineContext): Pipeline {
 	const hr = hrInfo(t, ctx.hrExcluded);
 	const downloaded = t.percentDone >= 1;
-	const archived = downloaded && isArchived(t.downloadDir, ctx.destination);
+	const archived = downloaded && isInside(t.downloadDir, ctx.destination);
 	const junk = ctx.junkBytes > 0;
 
 	let stage: Stage;

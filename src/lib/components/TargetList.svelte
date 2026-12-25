@@ -2,7 +2,7 @@
 	import { fmtBytes } from '$lib/format';
 	import type { Torrent } from '$lib/types';
 
-	// Names what a dialog is about to act on, so nothing hides behind a count.
+	// The torrents a dialog is about to act on.
 	let { torrents }: { torrents: Torrent[] } = $props();
 </script>
 
@@ -21,7 +21,7 @@
 		padding: 4px 0;
 		overflow-y: auto;
 		border: 1px solid var(--line);
-		border-radius: 8px;
+		border-radius: var(--r);
 		list-style: none;
 	}
 

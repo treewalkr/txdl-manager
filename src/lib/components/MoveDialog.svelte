@@ -12,7 +12,7 @@
 		onclose
 	}: {
 		ids: number[];
-		/** Start on "files are already there" — for torrents that lost their data. */
+		/** Start on "already there", for torrents whose files moved. */
 		relocate?: boolean;
 		onclose: () => void;
 	} = $props();
@@ -32,11 +32,7 @@
 		e.preventDefault();
 		if (!location.trim() || busy) return;
 		busy = true;
-		const ok = await store.actMany(ids, {
-			action: 'move',
-			location: location.trim(),
-			move: mode === 'move'
-		});
+		const ok = await store.act(ids, 'move', { location: location.trim(), move: mode === 'move' });
 		busy = false;
 		if (ok) onclose();
 	}
@@ -57,15 +53,12 @@
 			</label>
 			<label class="choice">
 				<input type="radio" name="mode" value="relocate" bind:group={mode} />
-				<span>
-					The files are already there
-					<span class="dim">Only updates where Transmission looks.</span>
-				</span>
+				<span>The files are already there</span>
 			</label>
 		</fieldset>
 	</form>
 	{#if mode === 'move' && junk > 0}
-		<p class="note">{fmtBytes(junk)} of deselected files is still on disk here. Clean up first to leave it out of the archive.</p>
+		<p class="note">{fmtBytes(junk)} of junk is still here. Clean up first to leave it out of the archive.</p>
 	{/if}
 	{#snippet footer()}
 		<button class="btn" onclick={onclose} disabled={busy}>Cancel</button>

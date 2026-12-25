@@ -16,9 +16,9 @@ typography:
   heading: { fontSize: "17px", fontWeight: 600 }
   title: { fontSize: "21px", fontWeight: 600 }
 rounded:
-  control: "7px"
-  menu: "10px"
-  dialog: "14px"
+  small: "6px"
+  control: "8px"
+  large: "12px"
 spacing:
   gutter: "20px (16px under 720px)"
   row: "34px"
@@ -30,49 +30,48 @@ Tokens live in `src/app.css`; page-specific styles live in their components.
 
 ## The idea
 
-The pipeline is the interface. Download → Seed → Clean → Move → Remove is drawn as one line of five chevron segments and used at three sizes:
+The pipeline is the interface. Download → Seed → Clean → Move → Remove is one line of five chevron segments, used at three sizes: the header (`PipelineNav.svelte`), a table row and the torrent page (both `Track.svelte`).
 
-1. **Library** (`PipelineNav.svelte`): the header and the list's navigation.
-2. **Row** (`Track.svelte`): where one torrent stands, in the Progress column.
-3. **Torrent page** (`Track.svelte`, `large`): the same track with a note under each step.
+`src/lib/pipeline.ts` alone decides which stage a torrent is in.
 
-`src/lib/pipeline.ts` is the only place that decides a stage. The three views draw its result and never work one out themselves.
+## Colour
 
-## Colour is a signal
-
-- **Blue:** Transmission is working on it, or has finished. Also selection, links and the confirming button in a dialog.
-- **Yellow:** your move. Track segments, the stage's one action (`.btn.go`), the junk tag.
+- **Blue:** Transmission is working on it, or done. Also selection, links and confirm buttons.
+- **Yellow:** your move. If nothing waits for the user, nothing is yellow.
 - **Red:** broken or destructive.
-- **Grey-blue** (`--stalled`): should be running, but paused.
+- **Grey-blue:** paused when it should run.
 
-Yellow never decorates. If nothing waits for the user, nothing on screen is yellow. A torrent with missing files shows an empty track, because its progress can't be vouched for.
+Colours, corners (`--r-s`, `--r`, `--r-l`) and the one shadow are tokens in `src/app.css`. Don't add one-off values.
+
+A torrent with missing files shows an empty track: its progress can't be vouched for.
 
 ## Layout
 
-- Every page is a cobalt **band** that says where things stand, over a scrolling **sheet** where the work happens. The active stage is a tab cut from the sheet, and it slides between stops.
-- Full width. The Progress column takes the slack; the others keep their widths.
-- The selection bar docks at the bottom in the band's colour and never covers rows.
-- Under 720px a row becomes two lines: name and size, then track and status.
+- A cobalt band says where things stand; the sheet below it scrolls. The active stage is a tab cut from the sheet.
+- Full width. The Progress column takes the slack.
+- Under 720px a row becomes two lines.
 
 ## Type
 
-The system face, because the app sits beside Finder and Transmission. Tabular numerals everywhere. Monospace is for paths and variable names only. Sentence case; no uppercase labels.
+The system face, tabular numerals, sentence case. Monospace only for paths and variable names.
 
 ## Components
 
-- **Buttons:** `.btn`, plus `.primary` (blue), `.go` (yellow, at most one per view), `.destroy` (red, only as the final confirmation), `.danger` (red text, opens a confirmation), `.small`.
-- **Icons:** `Icon.svelte`, one 16px stroke set. No Unicode glyphs as icons.
-- **Dialogs:** native `<dialog>` through `Modal.svelte`. They name what they act on, and the button says what will happen ("Delete 5 files, free 744 KiB").
-- **Toasts:** a popover, so they also show above an open dialog.
+- **Buttons:** `.primary` (blue), `.go` (yellow, one per view), `.destroy` (red, final confirmation only), `.danger` (red text, opens a confirmation).
+- **Icons:** `Icon.svelte`. No Unicode glyphs.
+- **Menus and dialogs:** `Menu.svelte`, `Modal.svelte`. A dialog names what it acts on.
 
 ## Motion
 
-120–240 ms, state changes only: the tab sliding, a dialog arriving, a review card leaving. The one loop is a faint highlight on Download and Seed while bytes are moving. `prefers-reduced-motion` turns everything off.
+State changes only, 120–240 ms. Nothing loops.
 
-## Wording
+## Words
 
-Say what is true and what to do next: "Paused, still owes 17h", "3h 58m to go, done 7:15 PM". "Remove" always means from Transmission; "Clean up" means deselected files; "Reject" is a review decision.
+- Say each thing once. If the header shows a count, the page doesn't repeat it.
+- Leave a value blank rather than print a dash or a zero.
+- Explain only what the screen can't show.
+- "Remove" means from Transmission, "Clean up" means unchecked files, "Reject" is a review decision.
 
 ## Keep
 
-The Finder-style selection model (⌘/Shift-click, ⌘A, arrows, Space, Esc, right-click, double-click) is a product commitment. All text meets 4.5:1 in both themes.
+The Finder-style selection (⌘/Shift-click, ⌘A, arrows, Space, Esc, right-click, double-click) is a product commitment. Text meets 4.5:1 in both themes.

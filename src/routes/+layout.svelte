@@ -12,16 +12,14 @@
 
 	const down = $derived(store.torrents.reduce((s, t) => s + t.rateDownload, 0));
 	const up = $derived(store.torrents.reduce((s, t) => s + t.rateUpload, 0));
-	/** Old speeds would read as live ones, so show none while disconnected. */
-	const rate = (n: number) => (!store.connected ? '–' : n > 0 ? fmtSpeed(n) : '0');
+	const rate = (n: number) => (n > 0 ? fmtSpeed(n) : '0');
 	const inReview = $derived(page.url.pathname.startsWith('/review'));
 
 	let addOpen = $state(false);
 
 	$effect(() => store.start());
 
-	// app.html applies a stored choice before first paint; without one the
-	// system setting decides, and this only needs to know which way to flip
+	// app.html applies a stored choice before first paint
 	function isDark(): boolean {
 		if (!browser) return false;
 		const chosen = document.documentElement.dataset.theme;
@@ -55,7 +53,7 @@
 
 <div class="app">
 	<header class="topbar band">
-		<a class="brand" href="/" title="txdl-manager {__APP_VERSION__}">
+		<a class="brand" href="/" title="txdl-manager {__APP_VERSION__}{store.session ? `, Transmission ${store.session.version}` : ''}">
 			<img src={favicon} alt="" width="22" height="22" />
 			txdl
 		</a>
@@ -64,21 +62,19 @@
 			<a href="/review" aria-current={inReview ? 'page' : undefined}>Review</a>
 		</nav>
 
-		<div class="rates">
-			<span title="Total download speed"><Icon name="down" size={14} />{rate(down)}</span>
-			<span title="Total upload speed"><Icon name="up" size={14} />{rate(up)}</span>
-		</div>
+		{#if store.connected}
+			<div class="rates">
+				<span title="Total download speed"><Icon name="down" size={14} />{rate(down)}</span>
+				<span title="Total upload speed"><Icon name="up" size={14} />{rate(up)}</span>
+			</div>
+		{/if}
 		<span
 			class="conn"
 			class:off={!store.connected && store.error !== null && !store.busy}
 			class:busy={store.busy}
-			title={store.connected ? (store.config?.rpcUrl ?? '') : (store.error ?? 'Connecting…')}
+			title={store.error}
 		>
-			{#if store.connected}
-				<span class="wide">Transmission {store.session?.version?.split(' ')[0] ?? ''}</span>
-			{:else}
-				{store.busy ? 'Transmission is busy' : store.error ? 'Offline' : 'Connecting…'}
-			{/if}
+			{store.busy ? 'Transmission is busy' : store.error ? 'Offline' : ''}
 		</span>
 		<button
 			class="icon-btn"
@@ -143,7 +139,7 @@
 	}
 
 	.brand img {
-		border-radius: 5px;
+		border-radius: var(--r-s);
 		box-shadow: 0 0 0 1px color-mix(in oklab, var(--band-ink) 24%, transparent);
 	}
 
@@ -155,7 +151,7 @@
 
 	nav a {
 		padding: 5px 10px;
-		border-radius: 7px;
+		border-radius: var(--r);
 		color: var(--band-dim);
 		font-weight: 500;
 	}
@@ -182,22 +178,25 @@
 		white-space: nowrap;
 	}
 
+	.conn:empty {
+		display: none;
+	}
+
 	.conn {
-		color: var(--band-dim);
 		font-size: 12px;
 		white-space: nowrap;
 	}
 
 	.conn.busy {
 		padding: 3px 9px;
-		border-radius: 6px;
+		border-radius: var(--r-s);
 		background: var(--band-raise);
 		color: var(--band-ink);
 	}
 
 	.conn.off {
 		padding: 3px 9px;
-		border-radius: 6px;
+		border-radius: var(--r-s);
 		background: var(--red);
 		color: var(--red-ink);
 		font-weight: 600;
@@ -213,10 +212,10 @@
 		gap: 9px;
 		max-width: min(440px, calc(100vw - 32px));
 		padding: 10px 14px;
-		border-radius: 10px;
-		background: light-dark(oklch(0.27 0.045 266), oklch(0.92 0.012 264));
-		color: light-dark(#fff, oklch(0.2 0.03 266));
-		box-shadow: 0 8px 28px rgb(10 14 36 / 0.3);
+		border-radius: var(--r-l);
+		background: var(--ink);
+		color: var(--sheet);
+		box-shadow: var(--shadow);
 		overflow-wrap: anywhere;
 		transition:
 			opacity 0.16s,

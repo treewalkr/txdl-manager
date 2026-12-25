@@ -67,7 +67,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			if (del.blocked) {
 				result.skipped.push({
 					torrent: detail.name,
-					reason: `"${detail.downloadDir}" is not mapped/enabled for cleanup — file(s) deselected, delete skipped`
+					reason: `cleanup is off for ${detail.downloadDir}, so the files were only deselected`
 				});
 				continue;
 			}

@@ -1,15 +1,15 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
+	import { messageOf, request } from '$lib/api';
+	import DeleteFilesDialog from '$lib/components/DeleteFilesDialog.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import Modal from '$lib/components/Modal.svelte';
 	import { fmtBytes, plural } from '$lib/format';
 	import { extOf } from '$lib/media';
-	import { readReviewPrefs, reviewKey, writeReviewPrefs } from '$lib/review';
+	import { loadDecisions, reviewKey } from '$lib/review';
 	import { store } from '$lib/stores/torrents.svelte';
-	import type { ReviewClearResult, ReviewItem } from '$lib/types';
-
-	/* ---------- deck state ---------- */
+	import type { ReviewItem, ReviewMedia } from '$lib/types';
 
 	let loading = $state(true);
 	let loadError = $state('');
@@ -25,31 +25,20 @@
 	const doneCount = $derived(total - queue.length);
 	const rejectedBytes = $derived(rejected.reduce((s, r) => s + r.length, 0));
 
-	/* ---------- kept/cleared decisions (localStorage, best-effort) ---------- */
-
-	let kept = new Set<string>();
-	let cleared = new Set<string>();
-
-	function savePrefs() {
-		writeReviewPrefs({ kept: [...kept], cleared: [...cleared] });
-	}
-
-	/* ---------- loading ---------- */
+	let decisions: ReturnType<typeof loadDecisions>;
 
 	async function load() {
 		loading = true;
 		loadError = '';
 		try {
-			const res = await fetch('/api/review');
-			const body = await res.json();
-			if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
-			queue = (body.deck as ReviewItem[]).filter((i) => !kept.has(reviewKey(i)));
+			const media = await request<ReviewMedia>('/api/review');
+			queue = media.deck.filter((i) => !decisions.kept.has(reviewKey(i)));
 			total = queue.length;
-			rejected = (body.rejected as ReviewItem[]).filter((i) => !cleared.has(reviewKey(i)));
+			rejected = media.rejected.filter((i) => !decisions.cleared.has(reviewKey(i)));
 			lastAction = null;
 			resetCard();
 		} catch (e) {
-			loadError = e instanceof Error ? e.message : String(e);
+			loadError = messageOf(e);
 		} finally {
 			loading = false;
 		}
@@ -59,20 +48,21 @@
 
 	function startOver() {
 		startOverOpen = false;
-		kept = new Set();
-		cleared = new Set();
-		savePrefs();
+		decisions.kept.clear();
+		decisions.save();
+		void load();
+	}
+
+	function onDeleted() {
+		for (const r of rejected) decisions.cleared.add(reviewKey(r));
+		decisions.save();
 		void load();
 	}
 
 	onMount(() => {
-		const p = readReviewPrefs();
-		kept = new Set(p.kept);
-		cleared = new Set(p.cleared);
+		decisions = loadDecisions();
 		void load();
 	});
-
-	/* ---------- decisions ---------- */
 
 	let busy = $state(false); // a decision is in flight (server round-trip)
 	let flying = $state<'out-left' | 'out-right' | null>(null);
@@ -85,24 +75,6 @@
 		mediaError = '';
 	}
 
-	// deselecting via store.act would toast on every swipe — too noisy for a
-	// card flow; errors still surface through the flash message
-	async function setWanted(item: ReviewItem, wanted: boolean): Promise<boolean> {
-		try {
-			const res = await fetch(`/api/torrents/${item.torrentId}/action`, {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ action: 'set-files', indices: [item.index], wanted })
-			});
-			const json = await res.json().catch(() => null);
-			if (!res.ok) throw new Error(json?.error ?? `HTTP ${res.status}`);
-			return true;
-		} catch (e) {
-			store.setFlash(e instanceof Error ? e.message : String(e), 'error');
-			return false;
-		}
-	}
-
 	async function decide(verb: 'reject' | 'keep' | 'skip') {
 		const item = current;
 		if (!item || busy || flying) return;
@@ -110,17 +82,15 @@
 		busy = true;
 		try {
 			if (verb === 'reject') {
-				if (!(await setWanted(item, false))) {
+				if (!(await store.setWanted(item.torrentId, item.index, false))) {
 					flying = null;
-					dragX = 0; // snap back — the toast already says why
+					dragX = 0;
 					return;
 				}
 				rejected = [item, ...rejected];
-				void store.refresh();
-				void store.refreshJunk();
 			} else if (verb === 'keep') {
-				kept.add(reviewKey(item));
-				savePrefs();
+				decisions.kept.add(reviewKey(item));
+				decisions.save();
 			}
 			lastAction = { item, verb };
 			if (flying) await new Promise((r) => setTimeout(r, FLY_MS));
@@ -137,13 +107,11 @@
 		busy = true;
 		try {
 			if (last.verb === 'reject') {
-				if (!(await setWanted(last.item, true))) return;
+				if (!(await store.setWanted(last.item.torrentId, last.item.index, true))) return;
 				rejected = rejected.filter((r) => reviewKey(r) !== reviewKey(last.item));
-				void store.refresh();
-				void store.refreshJunk();
 			} else if (last.verb === 'keep') {
-				kept.delete(reviewKey(last.item));
-				savePrefs();
+				decisions.kept.delete(reviewKey(last.item));
+				decisions.save();
 			}
 			queue = [last.item, ...queue];
 			lastAction = null;
@@ -152,8 +120,6 @@
 			busy = false;
 		}
 	}
-
-	/* ---------- drag gesture ---------- */
 
 	const DRAG_COMMIT_PX = 90;
 	const FLY_MS = 160;
@@ -197,8 +163,6 @@
 		flying === 'out-right' ? 1 : dragX > 0 ? Math.min(1, dragX / DRAG_COMMIT_PX) : 0
 	);
 
-	/* ---------- media rendering ---------- */
-
 	let videoStarted = $state(false);
 	let mediaError = $state('');
 	let videoEl = $state<HTMLVideoElement | undefined>();
@@ -218,61 +182,10 @@
 		});
 	}
 
-	/* ---------- delete the rejected files ---------- */
-
-	let clearOpen = $state(false);
-	let clearing = $state(false);
-	let clearResult = $state<ReviewClearResult | null>(null);
-
-	function locationAllowed(dir: string): boolean {
-		return store.locations.some((loc) => {
-			const l = loc.replace(/\/+$/, '') || '/';
-			return dir === l || dir.startsWith(l + '/');
-		});
-	}
-
-	const blockedRejected = $derived(rejected.filter((r) => !locationAllowed(r.downloadDir)));
-
-	async function doClear() {
-		if (rejected.length === 0 || clearing) return;
-		clearing = true;
-		try {
-			const res = await fetch('/api/review', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({
-					items: rejected.map((r) => ({ id: r.torrentId, index: r.index }))
-				})
-			});
-			const json = await res.json();
-			if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
-			clearResult = json as ReviewClearResult;
-			if (clearResult.failed.length === 0 && clearResult.skipped.length === 0) {
-				store.setFlash(`Deleted ${plural(clearResult.deleted, 'file')}, freed ${fmtBytes(clearResult.freed)}`);
-				// Transmission keeps the file entry after a disk delete — remember
-				// cleared cards so they don't reappear in the rejected list
-				for (const r of rejected) cleared.add(reviewKey(r));
-				savePrefs();
-			} else {
-				store.setFlash(
-					`Deleted ${clearResult.deleted}, freed ${fmtBytes(clearResult.freed)}. ${clearResult.failed.length + clearResult.skipped.length} not deleted.`,
-					'error'
-				);
-			}
-			clearOpen = false;
-			await load();
-			void store.refreshJunk();
-		} catch (e) {
-			store.setFlash(e instanceof Error ? e.message : String(e), 'error');
-		} finally {
-			clearing = false;
-		}
-	}
-
-	/* ---------- keyboard ---------- */
+	let deleteOpen = $state(false);
 
 	function onKeydown(e: KeyboardEvent) {
-		if (clearOpen || startOverOpen) return;
+		if (deleteOpen || startOverOpen) return;
 		switch (e.key) {
 			case 'ArrowLeft':
 				e.preventDefault();
@@ -334,13 +247,7 @@
 	{:else if !current}
 		<div class="empty">
 			<h2>{total === 0 ? 'No media to review' : 'Every file is decided'}</h2>
-			<p>
-				{total === 0
-					? 'Videos and images show up here once they have fully downloaded.'
-					: rejected.length > 0
-						? 'The files you rejected are still on disk. Delete them below to free the space.'
-						: 'Nothing was rejected.'}
-			</p>
+			{#if total === 0}<p>Videos and images show up here once they have downloaded.</p>{/if}
 		</div>
 	{:else}
 		<div class="card-space">
@@ -417,45 +324,18 @@
 	{#if !loading && rejected.length > 0}
 		<div class="rejected">
 			<span>{plural(rejected.length, 'rejected file')}, about {fmtBytes(rejectedBytes)}, still on disk.</span>
-			<button class="btn go" onclick={() => (clearOpen = true)}>Delete…</button>
-		</div>
-	{/if}
-	{#if clearResult && (clearResult.failed.length > 0 || clearResult.skipped.length > 0)}
-		<div class="note error" role="alert">
-			Some files were not deleted:
-			<ul>
-				{#each clearResult.skipped as s (s.torrent + s.reason)}
-					<li>{s.torrent}: {s.reason}</li>
-				{/each}
-				{#each clearResult.failed as f (f.name + f.error)}
-					<li>{f.name}: {f.error}</li>
-				{/each}
-			</ul>
+			<button class="btn go" onclick={() => (deleteOpen = true)}>Delete…</button>
 		</div>
 	{/if}
 </div>
 
-{#if clearOpen}
-	<Modal title={`Delete ${plural(rejected.length, 'rejected file')}?`} onclose={() => (clearOpen = false)} busy={clearing}>
-		<p>This frees about {fmtBytes(rejectedBytes)} and can’t be undone.</p>
-		{#if blockedRejected.length > 0}
-			<p class="note">
-				{plural(blockedRejected.length, 'file')} will stay: cleanup is off for {blockedRejected.length === 1 ? 'its' : 'their'}
-				folder. Turn it on from the torrent’s page.
-			</p>
-		{/if}
-		{#snippet footer()}
-			<button class="btn" onclick={() => (clearOpen = false)} disabled={clearing}>Cancel</button>
-			<button class="btn destroy" onclick={() => void doClear()} disabled={clearing}>
-				{clearing ? 'Deleting…' : `Delete ${plural(rejected.length, 'file')}`}
-			</button>
-		{/snippet}
-	</Modal>
+{#if deleteOpen}
+	<DeleteFilesDialog items={rejected} onclose={() => (deleteOpen = false)} ondeleted={onDeleted} />
 {/if}
 
 {#if startOverOpen}
 	<Modal title="Review everything again?" onclose={() => (startOverOpen = false)}>
-		<p>This forgets which files you kept, so they come back into the deck. Rejected files stay rejected.</p>
+		<p>The files you kept come back into the deck. Rejected files stay rejected.</p>
 		{#snippet footer()}
 			<button class="btn" onclick={() => (startOverOpen = false)}>Cancel</button>
 			<button class="btn primary" onclick={startOver}>Start over</button>
@@ -535,7 +415,7 @@
 		display: flex;
 		flex-direction: column;
 		overflow: hidden;
-		border-radius: 14px;
+		border-radius: var(--r-l);
 		background: var(--raise);
 	}
 
@@ -563,7 +443,7 @@
 		position: relative;
 		display: grid;
 		place-items: center;
-		background: oklch(0.15 0.012 266);
+		background: var(--media);
 	}
 
 	.media img,
@@ -581,16 +461,16 @@
 		min-height: 48px;
 		padding: 0 22px 0 18px;
 		border: 0;
-		border-radius: 24px;
-		background: #fff;
-		color: oklch(0.225 0.03 266);
+		border-radius: var(--r);
+		background: var(--band-ink);
+		color: var(--band);
 		font-size: 15px;
 		font-weight: 600;
 		cursor: pointer;
 	}
 
 	.preview:hover {
-		background: oklch(0.93 0.02 264);
+		background: var(--band-dim);
 	}
 
 	.media-error {
@@ -599,15 +479,15 @@
 		display: grid;
 		place-items: center;
 		padding: 20px;
-		background: oklch(0.15 0.012 266);
-		color: oklch(0.8 0.12 25);
+		background: var(--media);
+		color: var(--band-red);
 	}
 
 	.stamp {
 		position: absolute;
 		top: 18px;
 		padding: 5px 14px;
-		border-radius: 8px;
+		border-radius: var(--r);
 		font-size: 17px;
 		font-weight: 700;
 		pointer-events: none;
@@ -615,14 +495,14 @@
 
 	.stamp.reject {
 		right: 18px;
-		background: oklch(0.6 0.2 27);
-		color: #fff;
+		background: var(--red);
+		color: var(--red-ink);
 	}
 
 	.stamp.keep {
 		left: 18px;
-		background: #fff;
-		color: oklch(0.45 0.2 264);
+		background: var(--blue);
+		color: var(--blue-ink);
 	}
 
 	.caption {
@@ -666,7 +546,7 @@
 	.verdict .btn {
 		min-height: 40px;
 		padding: 0 16px;
-		border-radius: 10px;
+		border-radius: var(--r-l);
 	}
 
 	kbd {
@@ -684,11 +564,6 @@
 		gap: 8px 14px;
 		padding-top: 14px;
 		border-top: 1px solid var(--line);
-	}
-
-	.note ul {
-		margin: 4px 0 0;
-		padding-left: 18px;
 	}
 
 	@media (max-width: 720px) {

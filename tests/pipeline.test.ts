@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'bun:test';
 import {
 	inStage,
-	isArchived,
 	pipelineOf,
 	progressRank,
 	standing,
 	stepNote,
 	type PipelineContext
 } from '../src/lib/pipeline';
+import { isInside } from '../src/lib/path';
 import { matchesFilter } from '../src/lib/status';
 import { fmtClockIn } from '../src/lib/format';
 import type { Torrent } from '../src/lib/types';
@@ -177,15 +177,15 @@ describe('stepNote', () => {
 	});
 });
 
-describe('isArchived', () => {
-	it('matches the destination and its subfolders, not look-alikes', () => {
-		expect(isArchived('/Volumes/HDD/archive', '/Volumes/HDD/archive/')).toBe(true);
-		expect(isArchived('/Volumes/HDD/archive/x', '/Volumes/HDD/archive')).toBe(true);
-		expect(isArchived('/Volumes/HDD/archive-old', '/Volumes/HDD/archive')).toBe(false);
+describe('isInside', () => {
+	it('matches the folder and its subfolders, not look-alikes', () => {
+		expect(isInside('/Volumes/HDD/archive', '/Volumes/HDD/archive/')).toBe(true);
+		expect(isInside('/Volumes/HDD/archive/x', '/Volumes/HDD/archive')).toBe(true);
+		expect(isInside('/Volumes/HDD/archive-old', '/Volumes/HDD/archive')).toBe(false);
 	});
 
-	it('is never true without a configured destination', () => {
-		expect(isArchived('/anything', '')).toBe(false);
+	it('is never true without a root', () => {
+		expect(isInside('/anything', '')).toBe(false);
 	});
 });
 

@@ -1,8 +1,7 @@
 <script lang="ts">
 	import Icon from '$lib/components/Icon.svelte';
 
-	// Native <dialog>: focus trap, inert page and top layer come with it.
-	// Render it only while open.
+	// Render only while open.
 	let {
 		title,
 		onclose,
@@ -29,7 +28,7 @@
 	}
 </script>
 
-<!-- keys stay inside: the pages behind listen on window for Esc, ⌘A, arrows -->
+<!-- the pages behind listen on window for Esc, ⌘A and arrows -->
 <dialog
 	class="modal"
 	aria-label={title}
@@ -69,12 +68,10 @@
 		margin: 11vh auto auto;
 		padding: 0;
 		border: 0;
-		border-radius: 14px;
+		border-radius: var(--r-l);
 		background: var(--float);
 		color: var(--ink);
-		box-shadow:
-			0 0 0 0.5px light-dark(rgb(20 26 50 / 0.16), rgb(255 255 255 / 0.16)),
-			0 24px 70px rgb(10 14 36 / 0.36);
+		box-shadow: var(--shadow);
 		transition:
 			opacity 0.16s,
 			translate 0.2s var(--ease);
@@ -88,7 +85,7 @@
 	}
 
 	.modal::backdrop {
-		background: light-dark(rgb(16 24 66 / 0.34), rgb(4 6 16 / 0.6));
+		background: color-mix(in oklab, var(--band) 40%, transparent);
 	}
 
 	.modal:focus-visible {

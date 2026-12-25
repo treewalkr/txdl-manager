@@ -29,7 +29,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			);
 		}
 		const state = await setLocationEnabled(path, true);
-		return json({ message: 'Location enabled for cleanup', enabled: state.enabled });
+		return json({ message: 'Cleanup is on for this folder', enabled: state.enabled });
 	} catch (e) {
 		return fail(e);
 	}
@@ -42,7 +42,7 @@ export const DELETE: RequestHandler = async ({ url }) => {
 			return json({ error: 'path must be an absolute directory path' }, { status: 400 });
 		}
 		const state = await setLocationEnabled(path, false);
-		return json({ message: 'Location disabled', enabled: state.enabled });
+		return json({ message: 'Cleanup is off for this folder', enabled: state.enabled });
 	} catch (e) {
 		return fail(e);
 	}

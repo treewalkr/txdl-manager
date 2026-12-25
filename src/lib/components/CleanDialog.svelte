@@ -1,12 +1,13 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { messageOf } from '$lib/api';
 	import Modal from '$lib/components/Modal.svelte';
 	import { fmtBytes, plural } from '$lib/format';
+	import { withoutFolder } from '$lib/path';
 	import { store } from '$lib/stores/torrents.svelte';
 	import type { CleanupFailure, CleanupScanResult } from '$lib/types';
 
-	// Nothing is deleted from the list's cached numbers: opening the dialog
-	// rescans the disk, and only what that scan names can be confirmed.
+	// Rescans the disk on opening, so only files listed here can be confirmed.
 	let { ids, onclose }: { ids: number[]; onclose: () => void } = $props();
 
 	interface Found {
@@ -24,7 +25,6 @@
 	const cleanable = $derived(found.filter((f) => f.scan.mapped && f.scan.enabled && f.scan.junk.length > 0));
 	const fileCount = $derived(cleanable.reduce((s, f) => s + f.scan.junk.length, 0));
 	const bytes = $derived(cleanable.reduce((s, f) => s + f.scan.totalOnDisk, 0));
-	/** Folders where the user has not allowed cleanup yet. */
 	const locked = $derived([
 		...new Set(found.filter((f) => f.scan.mapped && !f.scan.enabled).map((f) => f.scan.downloadDir))
 	]);
@@ -41,9 +41,11 @@
 		const worker = async () => {
 			for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
 				const name = store.byId(id)?.name ?? `Torrent ${id}`;
-				const r = await store.scan(id);
-				if ('error' in r) errors.push({ name, error: r.error });
-				else results.push({ id, name, scan: r });
+				try {
+					results.push({ id, name, scan: await store.scan(id) });
+				} catch (e) {
+					errors.push({ name, error: messageOf(e) });
+				}
 				checked++;
 			}
 		};
@@ -56,13 +58,13 @@
 	onMount(() => void scanAll());
 
 	async function allow(dir: string) {
-		if (await store.setLocation(dir, true)) await scanAll();
+		if (await store.setCleanup(dir, true)) await scanAll();
 	}
 
 	async function confirm() {
 		phase = 'deleting';
 		deleted = 0;
-		const result = await store.cleanupMany(
+		const result = await store.clean(
 			cleanable.map((f) => f.id),
 			(done) => (deleted = done)
 		);
@@ -78,7 +80,7 @@
 	}
 </script>
 
-<Modal title="Clean up deselected files" {onclose} busy={phase === 'deleting'}>
+<Modal title="Clean up" {onclose} busy={phase === 'deleting'}>
 	{#if phase === 'scanning'}
 		<p class="dim" role="status">Checking the disk, {checked} of {ids.length}…</p>
 	{:else if phase === 'deleting'}
@@ -86,10 +88,7 @@
 	{:else}
 		{#if phase === 'review'}
 			{#if cleanable.length > 0}
-				<p>
-					These files were unchecked in Transmission but still take up space. The files you kept
-					stay as they are.
-				</p>
+				<p>You unchecked these files. Nothing else is touched.</p>
 				<div class="files">
 					{#each cleanable as f (f.id)}
 						<section>
@@ -101,7 +100,7 @@
 								{#each f.scan.junk as j (j.index)}
 									<li>
 										<span class="name" title={j.name}>
-											{j.name.startsWith(`${f.name}/`) ? j.name.slice(f.name.length + 1) : j.name}
+											{withoutFolder(j.name, f.name)}
 										</span>
 										<span class="dim">{j.partial ? 'partial, ' : ''}{fmtBytes(j.sizeOnDisk)}</span>
 									</li>
@@ -111,12 +110,12 @@
 					{/each}
 				</div>
 			{:else if locked.length === 0 && unmapped.length === 0 && problems.length === 0}
-				<p>Nothing to clean. No deselected files are left on disk.</p>
+				<p>No unchecked files are left on disk.</p>
 			{/if}
 
 			{#each locked as dir (dir)}
 				<div class="note gate">
-					<span>Cleanup is off for <code>{dir}</code>. Turning it on lets txdl delete deselected files there.</span>
+					<span>Cleanup is off for <code>{dir}</code>. Allow txdl to delete unchecked files there?</span>
 					<button class="btn small" onclick={() => void allow(dir)}>Turn on</button>
 				</div>
 			{/each}
@@ -161,7 +160,7 @@
 		max-height: 300px;
 		overflow-y: auto;
 		border: 1px solid var(--line);
-		border-radius: 8px;
+		border-radius: var(--r);
 	}
 
 	section + section {

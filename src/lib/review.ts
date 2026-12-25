@@ -7,10 +7,9 @@ import type { ReviewItem } from './types';
 export const REVIEW_PREFS_KEY = 'txdl.review.v1';
 
 export interface ReviewPrefs {
-	/** Files swiped/kept — excluded from the deck until "start over". */
+	/** Hidden from the deck until "Start over". */
 	kept: string[];
-	/** Files deleted by Clear — masked out of the rejected list because
-	 *  Transmission keeps listing them after the disk delete. */
+	/** Deleted from disk. Transmission keeps listing them, so remember. */
 	cleared: string[];
 }
 
@@ -19,7 +18,6 @@ export function reviewKey(item: ReviewItem): string {
 	return `${item.hashString}:${item.index}`;
 }
 
-/** Parse stored prefs, tolerating anything corrupt (grouping-prefs pattern). */
 export function parseReviewPrefs(raw: string | null | undefined): ReviewPrefs {
 	try {
 		const p = JSON.parse(raw ?? '{}') as { kept?: unknown; cleared?: unknown };
@@ -31,14 +29,23 @@ export function parseReviewPrefs(raw: string | null | undefined): ReviewPrefs {
 	}
 }
 
-export function readReviewPrefs(): ReviewPrefs {
-	return parseReviewPrefs(localStorage.getItem(REVIEW_PREFS_KEY));
-}
-
-export function writeReviewPrefs(prefs: ReviewPrefs): void {
-	try {
-		localStorage.setItem(REVIEW_PREFS_KEY, JSON.stringify(prefs));
-	} catch {
-		/* private mode etc. — deciding fresh next time is fine */
-	}
+/** This browser's keep and delete decisions, as sets of review keys. */
+export function loadDecisions() {
+	const prefs = parseReviewPrefs(localStorage.getItem(REVIEW_PREFS_KEY));
+	const kept = new Set(prefs.kept);
+	const cleared = new Set(prefs.cleared);
+	return {
+		kept,
+		cleared,
+		save() {
+			try {
+				localStorage.setItem(
+					REVIEW_PREFS_KEY,
+					JSON.stringify({ kept: [...kept], cleared: [...cleared] })
+				);
+			} catch {
+				// private mode: decisions last until reload
+			}
+		}
+	};
 }

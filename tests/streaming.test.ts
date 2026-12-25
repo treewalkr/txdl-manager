@@ -275,7 +275,7 @@ describe('resolveStreamFile', () => {
 		const d = makeDetail();
 		d.files = [];
 		d.fileStats = [];
-		await expectStreamError(resolveStreamFile(d, 0), 404, 'no file list');
+		await expectStreamError(resolveStreamFile(d, 0), 404, 'No file list');
 	});
 
 	it('reports files that vanished from disk', async () => {

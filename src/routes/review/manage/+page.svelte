@@ -1,17 +1,15 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { messageOf, request } from '$lib/api';
+	import DeleteFilesDialog from '$lib/components/DeleteFilesDialog.svelte';
 	import Icon from '$lib/components/Icon.svelte';
-	import Modal from '$lib/components/Modal.svelte';
 	import { fmtBytes, plural } from '$lib/format';
-	import { readReviewPrefs, reviewKey, writeReviewPrefs } from '$lib/review';
+	import { withoutFolder } from '$lib/path';
+	import { loadDecisions, reviewKey } from '$lib/review';
 	import { store } from '$lib/stores/torrents.svelte';
-	import type { ReviewClearResult, ReviewItem } from '$lib/types';
+	import type { ReviewItem, ReviewMedia } from '$lib/types';
 
-	/* Every reviewable media file with its current decision:
-	 * undecided (wanted), kept (wanted + kept mask), rejected (deselected,
-	 * still on disk), deleted (deselected + deleted from disk — Transmission
-	 * keeps listing it until the torrent goes away). */
-
+	/** Deleted files stay in Transmission's list until their torrent goes. */
 	type RowState = 'undecided' | 'kept' | 'rejected' | 'deleted';
 
 	interface Row {
@@ -31,57 +29,36 @@
 	let rows = $state<Row[]>([]);
 	let filter = $state<'all' | 'undecided' | 'kept' | 'rejected'>('all');
 	let search = $state('');
-	/** key of the row with an action in flight — disables just that row */
 	let busyKey = $state<string | null>(null);
 
-	let kept = new Set<string>();
-	let cleared = new Set<string>();
-
-	function savePrefs() {
-		writeReviewPrefs({ kept: [...kept], cleared: [...cleared] });
-	}
+	let decisions: ReturnType<typeof loadDecisions>;
 
 	async function load() {
 		loading = true;
 		loadError = '';
 		try {
-			const res = await fetch('/api/review');
-			const body = await res.json();
-			if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
-			const deck = body.deck as ReviewItem[];
-			const rejected = body.rejected as ReviewItem[];
-
-			const next: Row[] = [];
-			const seen = new Set<string>();
-			for (const item of deck) {
-				const k = reviewKey(item);
-				seen.add(k);
-				next.push({ item, state: kept.has(k) ? 'kept' : 'undecided' });
-			}
-			for (const item of rejected) {
-				const k = reviewKey(item);
-				seen.add(k);
-				next.push({ item, state: cleared.has(k) ? 'deleted' : 'rejected' });
-			}
-			rows = next;
-
-			// prune decision keys whose files vanished (torrent removed etc.)
-			const keptSize = kept.size;
-			const clearedSize = cleared.size;
-			kept = new Set([...kept].filter((k) => seen.has(k)));
-			cleared = new Set([...cleared].filter((k) => seen.has(k)));
-			if (kept.size !== keptSize || cleared.size !== clearedSize) savePrefs();
+			const { deck, rejected } = await request<ReviewMedia>('/api/review');
+			const { kept, cleared } = decisions;
+			rows = [
+				...deck.map((item): Row => ({ item, state: kept.has(reviewKey(item)) ? 'kept' : 'undecided' })),
+				...rejected.map((item): Row => ({
+					item,
+					state: cleared.has(reviewKey(item)) ? 'deleted' : 'rejected'
+				}))
+			];
+			// forget decisions about files that no longer exist
+			const listed = new Set(rows.map((r) => reviewKey(r.item)));
+			for (const set of [kept, cleared]) for (const k of set) if (!listed.has(k)) set.delete(k);
+			decisions.save();
 		} catch (e) {
-			loadError = e instanceof Error ? e.message : String(e);
+			loadError = messageOf(e);
 		} finally {
 			loading = false;
 		}
 	}
 
 	onMount(() => {
-		const p = readReviewPrefs();
-		kept = new Set(p.kept);
-		cleared = new Set(p.cleared);
+		decisions = loadDecisions();
 		void load();
 	});
 
@@ -105,166 +82,40 @@
 		})
 	);
 
+	function patch(row: Row, state: RowState) {
+		rows = rows.map((r) => (r.item === row.item ? { ...r, state } : r));
+	}
+
+	function setKept(row: Row, on: boolean) {
+		if (on) decisions.kept.add(reviewKey(row.item));
+		else decisions.kept.delete(reviewKey(row.item));
+		decisions.save();
+		patch(row, on ? 'kept' : 'undecided');
+	}
+
+	async function setWanted(row: Row, wanted: boolean) {
+		busyKey = reviewKey(row.item);
+		if (await store.setWanted(row.item.torrentId, row.item.index, wanted)) {
+			if (wanted && decisions.cleared.delete(reviewKey(row.item))) decisions.save();
+			patch(row, wanted ? 'undecided' : 'rejected');
+		}
+		busyKey = null;
+	}
+
+	let deleting = $state.raw<ReviewItem[]>([]);
+	const rejected = $derived(rows.filter((r) => r.state === 'rejected').map((r) => r.item));
+
 	const rejectedBytes = $derived(
-		rows.filter((r) => r.state === 'rejected').reduce((s, r) => s + r.item.length, 0)
+		rejected.reduce((s, i) => s + i.length, 0)
 	);
 
-	/* ---------- row actions ---------- */
-
-	function patch(key: string, state: RowState) {
-		rows = rows.map((r) => (reviewKey(r.item) === key ? { ...r, state } : r));
+	function onDeleted() {
+		for (const item of deleting) decisions.cleared.add(reviewKey(item));
+		decisions.save();
+		void load();
 	}
 
-	async function run(key: string, fn: () => Promise<void> | void) {
-		if (busyKey) return;
-		busyKey = key;
-		try {
-			await fn();
-		} finally {
-			busyKey = null;
-		}
-	}
-
-	async function setWanted(item: ReviewItem, wanted: boolean): Promise<boolean> {
-		try {
-			const res = await fetch(`/api/torrents/${item.torrentId}/action`, {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ action: 'set-files', indices: [item.index], wanted })
-			});
-			const json = await res.json().catch(() => null);
-			if (!res.ok) throw new Error(json?.error ?? `HTTP ${res.status}`);
-			return true;
-		} catch (e) {
-			store.setFlash(e instanceof Error ? e.message : String(e), 'error');
-			return false;
-		}
-	}
-
-	function keep(row: Row) {
-		const k = reviewKey(row.item);
-		void run(k, () => {
-			kept.add(k);
-			savePrefs();
-			patch(k, 'kept');
-		});
-	}
-
-	function unkeep(row: Row) {
-		const k = reviewKey(row.item);
-		void run(k, () => {
-			kept.delete(k);
-			savePrefs();
-			patch(k, 'undecided');
-		});
-	}
-
-	function reject(row: Row) {
-		const k = reviewKey(row.item);
-		void run(k, async () => {
-			if (!(await setWanted(row.item, false))) return;
-			void store.refreshJunk();
-			patch(k, 'rejected');
-		});
-	}
-
-	function restore(row: Row) {
-		const k = reviewKey(row.item);
-		void run(k, async () => {
-			if (!(await setWanted(row.item, true))) return;
-			if (cleared.delete(k)) savePrefs();
-			void store.refreshJunk();
-			patch(k, 'undecided');
-		});
-	}
-
-	function deleteOne(row: Row) {
-		const k = reviewKey(row.item);
-		void run(k, async () => {
-			try {
-				const res = await fetch('/api/review', {
-					method: 'POST',
-					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({ items: [{ id: row.item.torrentId, index: row.item.index }] })
-				});
-				const json = await res.json();
-				if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
-				if (json.deleted === 1) {
-					store.setFlash(`Deleted ${displayName(row.item)}, freed ${fmtBytes(json.freed)}`);
-				} else if (json.skipped?.length || json.failed?.length) {
-					const why = json.skipped?.[0]?.reason ?? json.failed?.[0]?.error ?? 'not deleted';
-					store.setFlash(why, 'error');
-					return;
-				}
-				// deleted=0 without failures: nothing on disk — still counts as cleared
-				cleared.add(k);
-				savePrefs();
-				patch(k, 'deleted');
-				void store.refreshJunk();
-			} catch (e) {
-				store.setFlash(e instanceof Error ? e.message : String(e), 'error');
-			}
-		});
-	}
-
-	/** Deleting is permanent, so a single row asks first as well. */
-	let deleteTarget = $state<Row | null>(null);
-
-	/* ---------- delete all rejected ---------- */
-
-	let clearOpen = $state(false);
-	let clearing = $state(false);
-
-	const clearable = $derived(rows.filter((r) => r.state === 'rejected'));
-
-	function locationAllowed(dir: string): boolean {
-		return store.locations.some((loc) => {
-			const l = loc.replace(/\/+$/, '') || '/';
-			return dir === l || dir.startsWith(l + '/');
-		});
-	}
-
-	const blockedClearable = $derived(clearable.filter((r) => !locationAllowed(r.item.downloadDir)));
-
-	async function doClear() {
-		if (clearable.length === 0 || clearing) return;
-		clearing = true;
-		try {
-			const res = await fetch('/api/review', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({
-					items: clearable.map((r) => ({ id: r.item.torrentId, index: r.item.index }))
-				})
-			});
-			const json = (await res.json()) as ReviewClearResult & { error?: string };
-			if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
-			if (json.failed.length === 0 && json.skipped.length === 0) {
-				store.setFlash(`Deleted ${plural(json.deleted, 'file')}, freed ${fmtBytes(json.freed)}`);
-				for (const r of clearable) cleared.add(reviewKey(r.item));
-				savePrefs();
-			} else {
-				store.setFlash(
-					`Deleted ${json.deleted}, freed ${fmtBytes(json.freed)}. ${json.failed.length + json.skipped.length} not deleted.`,
-					'error'
-				);
-			}
-			clearOpen = false;
-			await load();
-			void store.refreshJunk();
-		} catch (e) {
-			store.setFlash(e instanceof Error ? e.message : String(e), 'error');
-		} finally {
-			clearing = false;
-		}
-	}
-
-	/* ---------- display ---------- */
-
-	function displayName(item: ReviewItem): string {
-		const p = `${item.torrentName}/`;
-		return item.name.startsWith(p) ? item.name.slice(p.length) : item.name;
-	}
+	const displayName = (item: ReviewItem) => withoutFolder(item.name, item.torrentName);
 
 	const FILTERS = [
 		{ key: 'all', label: 'All' },
@@ -296,9 +147,9 @@
 	<div class="tools">
 		<input type="search" placeholder="Search files or torrents" aria-label="Search files or torrents" bind:value={search} />
 		<button class="btn" onclick={() => void load()}>Refresh</button>
-		{#if clearable.length > 0}
-			<span class="dim">{plural(clearable.length, 'rejected file')}, about {fmtBytes(rejectedBytes)}, still on disk.</span>
-			<button class="btn go" onclick={() => (clearOpen = true)}>Delete…</button>
+		{#if rejected.length > 0}
+			<span class="dim">{plural(rejected.length, 'rejected file')}, about {fmtBytes(rejectedBytes)}, still on disk.</span>
+			<button class="btn go" onclick={() => (deleting = rejected)}>Delete…</button>
 		{/if}
 	</div>
 
@@ -313,11 +164,6 @@
 	{:else if visible.length === 0}
 		<div class="empty">
 			<h2>{rows.length === 0 ? 'No media files' : 'Nothing matches'}</h2>
-			<p>
-				{rows.length === 0
-					? 'Videos and images show up here once they have fully downloaded.'
-					: 'Try another decision or a shorter search.'}
-			</p>
 		</div>
 	{:else}
 		<div class="wrap">
@@ -347,15 +193,15 @@
 							<td class="num">
 								<span class="change">
 									{#if row.state === 'undecided'}
-										<button class="btn small" onclick={() => keep(row)} disabled={busy}>Keep</button>
-										<button class="btn small danger" onclick={() => reject(row)} disabled={busy}>Reject</button>
+										<button class="btn small" onclick={() => setKept(row, true)} disabled={busy}>Keep</button>
+										<button class="btn small danger" onclick={() => void setWanted(row, false)} disabled={busy}>Reject</button>
 									{:else if row.state === 'kept'}
-										<button class="btn small" onclick={() => unkeep(row)} disabled={busy} title="Put it back in the review deck">Undo keep</button>
+										<button class="btn small" onclick={() => setKept(row, false)} disabled={busy} title="Put it back in the review deck">Undo keep</button>
 									{:else if row.state === 'rejected'}
-										<button class="btn small" onclick={() => restore(row)} disabled={busy}>Restore</button>
-										<button class="btn small danger" onclick={() => (deleteTarget = row)} disabled={busy}>Delete…</button>
+										<button class="btn small" onclick={() => void setWanted(row, true)} disabled={busy}>Restore</button>
+										<button class="btn small danger" onclick={() => (deleting = [row.item])} disabled={busy}>Delete…</button>
 									{:else}
-										<button class="btn small" onclick={() => restore(row)} disabled={busy} title="Transmission downloads the file again">Download again</button>
+										<button class="btn small" onclick={() => void setWanted(row, true)} disabled={busy} title="Transmission downloads the file again">Download again</button>
 									{/if}
 								</span>
 							</td>
@@ -367,41 +213,8 @@
 	{/if}
 </div>
 
-{#if clearOpen}
-	<Modal title={`Delete ${plural(clearable.length, 'rejected file')}?`} onclose={() => (clearOpen = false)} busy={clearing}>
-		<p>This frees about {fmtBytes(rejectedBytes)} and can’t be undone.</p>
-		{#if blockedClearable.length > 0}
-			<p class="note">
-				{plural(blockedClearable.length, 'file')} will stay: cleanup is off for {blockedClearable.length === 1 ? 'its' : 'their'}
-				folder. Turn it on from the torrent’s page.
-			</p>
-		{/if}
-		{#snippet footer()}
-			<button class="btn" onclick={() => (clearOpen = false)} disabled={clearing}>Cancel</button>
-			<button class="btn destroy" onclick={() => void doClear()} disabled={clearing}>
-				{clearing ? 'Deleting…' : `Delete ${plural(clearable.length, 'file')}`}
-			</button>
-		{/snippet}
-	</Modal>
-{/if}
-
-{#if deleteTarget}
-	{@const row = deleteTarget}
-	<Modal title={`Delete ${displayName(row.item)}?`} onclose={() => (deleteTarget = null)}>
-		<p>This frees about {fmtBytes(row.item.length)} and can’t be undone.</p>
-		{#snippet footer()}
-			<button class="btn" onclick={() => (deleteTarget = null)}>Cancel</button>
-			<button
-				class="btn destroy"
-				onclick={() => {
-					deleteTarget = null;
-					deleteOne(row);
-				}}
-			>
-				Delete file
-			</button>
-		{/snippet}
-	</Modal>
+{#if deleting.length > 0}
+	<DeleteFilesDialog items={deleting} onclose={() => (deleting = [])} ondeleted={onDeleted} />
 {/if}
 
 <style>
@@ -444,7 +257,7 @@
 		min-height: 30px;
 		padding: 0 12px;
 		border: 0;
-		border-radius: 8px;
+		border-radius: var(--r);
 		background: none;
 		color: var(--band-dim);
 		font-weight: 500;
@@ -519,7 +332,7 @@
 	}
 
 	.state.rejected {
-		color: light-dark(oklch(0.5 0.11 75), var(--yellow));
+		color: var(--yellow-text);
 	}
 
 	.file {
